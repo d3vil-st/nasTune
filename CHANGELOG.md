@@ -4,6 +4,13 @@ All notable changes to nasTune are documented here, newest first.
 
 ---
 
+## [v0.11.3] — 2026-11-08
+
+### Changed
+- **gpod-utils bumped to 1.6.4.** On 5th gen (Video) iPods, whose firmware only plays 16-bit lossless, 24-bit ALAC (and native FLAC) is no longer copied as-is: gpod-cp transcodes it, and lossless syncs (`--encoder alac`) come out as 16-bit ALAC. Other models still get 24-bit files byte-for-byte. The sync size estimate still counts such files at source size, so it errs high for 24-bit libraries on a 5th gen
+
+---
+
 ## [v0.11.2] — 2026-11-06
 
 ### Changed
