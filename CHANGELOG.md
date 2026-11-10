@@ -4,6 +4,14 @@ All notable changes to nasTune are documented here, newest first.
 
 ---
 
+## [v0.11.4] — 2026-11-10
+
+### Fixed
+- **gpod-utils bumped to 1.6.5:** `gpod-cp -I` writes the iPod's own model to `SysInfo` (from `SysInfoExtended`) instead of always a 5th gen's (MA446)
+- **Initialize stops on an iPod classic whose `SysInfoExtended` can't be read**, with a message, instead of carrying on: without that file libgpod writes no music database checksum, and the iPod classic would show 0 songs. 1st–5th gen iPods, which need no checksum, initialize as before
+
+---
+
 ## [v0.11.3] — 2026-11-08
 
 ### Changed

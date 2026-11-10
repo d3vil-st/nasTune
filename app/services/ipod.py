@@ -20,6 +20,32 @@ def is_uninitialized_ipod(mount: Path) -> bool:
     return (Path(mount) / IPOD_CONTROL_DEVICE).is_dir() and not (Path(mount) / IPOD_SENTINEL).exists()
 
 
+# USB product IDs (vendor 05ac, disk mode) of iPods whose firmware rejects an
+# iTunesDB without a checksum (hash58). libgpod only writes it when it knows
+# the model from SysInfoExtended; without that file gpod-cp -I falls back to a
+# 5th gen model, which needs no checksum — right for 1st–5th gen, not these.
+CHECKSUM_IPOD_PRODUCT_IDS = {"1261": "iPod classic"}
+
+
+async def checksum_ipod_name(devnode: str) -> str | None:
+    """The model name if devnode's disk is an iPod that needs an iTunesDB
+    checksum (USB 05ac:1261 iPod classic), else None (also on failure)."""
+    disk = re.sub(r"p?\d+$", "", devnode)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "udevadm", "info", "--query=property", f"--name={disk}",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        out, _ = await proc.communicate()
+    except Exception as exc:
+        log.debug("udevadm product lookup failed for %s: %s", devnode, exc)
+        return None
+    props = dict(line.split("=", 1) for line in out.decode(errors="replace").splitlines() if "=" in line)
+    if props.get("ID_VENDOR_ID", "").lower() != "05ac":
+        return None
+    return CHECKSUM_IPOD_PRODUCT_IDS.get(props.get("ID_MODEL_ID", "").lower())
+
+
 def log_mount_contents(mount: Path) -> None:
     """Log the top two levels of a mount point to diagnose a missing iPod sentinel."""
     try:

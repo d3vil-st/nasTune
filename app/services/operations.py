@@ -1017,10 +1017,22 @@ class OperationService:
     async def _do_init_ipod(self, op: _Op, mount: str, device_id: str, devnode: str = "") -> None:
         try:
             async with self._lock:
-                from app.services.ipod import ensure_sysinfo_extended
+                from app.services.ipod import (SYSINFO_EXTENDED, checksum_ipod_name,
+                                               ensure_sysinfo_extended)
                 msg = await ensure_sysinfo_extended(devnode, mount)
                 if msg:
                     op.log.append(msg)
+                # Without SysInfoExtended libgpod writes no iTunesDB checksum,
+                # and an iPod classic then shows 0 songs: don't initialize it so.
+                if not (Path(mount) / SYSINFO_EXTENDED).exists():
+                    model = await checksum_ipod_name(devnode) if devnode else None
+                    if model:
+                        op.status = "error"
+                        op.error = (f"Couldn't read this {model}'s SysInfoExtended, which its "
+                                    "music database checksum needs (without it the iPod shows "
+                                    "0 songs). Reconnect it and initialize again.")
+                        op.log.append(op.error)
+                        return
                 cmd = ["gpod-cp", "-M", mount, "-I"]
                 op.current = "Initializing iPod…"
                 log.info("exec: %s", " ".join(cmd))
