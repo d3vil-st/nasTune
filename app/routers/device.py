@@ -451,6 +451,16 @@ async def download_tracks(body: DownloadBody):
     )
 
 
+@router.post("/operations/cancel")
+async def cancel_operation():
+    """Cancel the running op: the gpod tool gets SIGINT, finishes the items in hand and
+    saves (gpod-utils ≥ 1.7.2); no further batches start. 409 if nothing cancellable runs."""
+    err = op_service.cancel()
+    if err:
+        raise HTTPException(409, err)
+    return {"ok": True}
+
+
 @router.get("/operations")
 async def get_operations():
     return JSONResponse(op_service.current())

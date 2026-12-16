@@ -10,7 +10,7 @@ from typing import Any
 import aiosqlite
 
 from app.services.db import DB_PATH
-from app.services.fs_utils import FS_LABELS, fs_type, fs_usage
+from app.services.fs_utils import FS_LABELS, fs_type, fs_usage, mount_read_only
 from app.services.ipod import (is_ipod as detect_ipod,
                                is_uninitialized_ipod as detect_uninit_ipod,
                                log_mount_contents as log_ipod_mount_contents,
@@ -40,6 +40,7 @@ class DeviceInfo:
     ipod_db_id: int | None = None
     usb_serial: str | None = None   # USB iSerial read at connect time (= iPod UUID)
     ipod_uninitialized: bool = False  # iPod_Control/Device present but no iTunesDB
+    read_only: bool = False  # filesystem mounted ro (e.g. unclean HFS+) — write ops refuse, UI warns
 
 
 class DeviceService:
@@ -135,6 +136,7 @@ class DeviceService:
                 size_bytes=total,
                 is_ipod=is_ipod,
                 mounted=True,
+                read_only=mount_read_only(Path(str(mount_path))),
                 is_walkman=is_walkman,
                 walkman_db_id=walkman_db_id,
                 walkman_storage_type=walkman_storage_type,
@@ -271,6 +273,7 @@ class DeviceService:
             is_ipod=is_ipod,
             manual=True,
             mounted=True,
+            read_only=mount_read_only(Path(mount_str)),
             is_walkman=is_walkman,
             walkman_db_id=walkman_db_id,
             walkman_storage_type=walkman_storage_type if is_walkman else None,
@@ -463,6 +466,7 @@ class DeviceService:
             walkman_storage_type=walkman_storage_type,
             usb_serial=usb_serial,
             mounted=True,
+            read_only=mount_read_only(Path(mount_str)),
             ipod_uninitialized=ipod_uninitialized,
         )
 
@@ -555,6 +559,9 @@ class DeviceService:
                           devnode, mountpoint, proc.returncode, err)
                 return False
         log.info("  mount %s → %s OK (opts=%s)", devnode, mountpoint, opts)
+        if mount_read_only(Path(mountpoint)):
+            log.warning("  %s is mounted READ-ONLY (not cleanly unmounted?) — run Check filesystem "
+                        "(fsck) before syncing; write operations will refuse", devnode)
         return True
 
     async def mark_ipod_initialized(self, devnode: str) -> None:
@@ -972,6 +979,7 @@ class DeviceService:
             size_bytes=total,
             is_ipod=is_ipod,
             mounted=True,
+            read_only=mount_read_only(Path(mountpoint)),
             is_walkman=is_walkman,
             walkman_db_id=walkman_db_id,
             walkman_storage_type=walkman_storage_type_fsck,

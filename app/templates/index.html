@@ -418,6 +418,13 @@
       </div>
     </div>
 
+    <!-- Read-only mount (e.g. HFS+ not cleanly unmounted): every write op refuses until fsck -->
+    <div class="ro-banner" x-show="viewMode === 'library' && selectedDevice?.read_only" style="display:none">
+      <strong>Mounted read-only.</strong> This device wasn't cleanly unmounted, so it can't be changed: syncs,
+      deletes and waveform generation will refuse to start.
+      <a href="#" @click.prevent="openDeviceSettings(selectedDevnode)">Device settings → Check filesystem</a> fixes it.
+    </div>
+
     <!-- Blank iPod: skeleton present, no iTunesDB -->
     <div x-show="viewMode === 'library' && !libraryLoading && !library && selectedDevice?.ipod_uninitialized"
          style="flex:1; display:flex; align-items:center; justify-content:center;">
@@ -1502,6 +1509,10 @@
         <template x-if="currentOp.current">
           <span class="statusbar-op-current" x-text="currentOp.current"></span>
         </template>
+        <button class="op-cancel-btn" x-show="currentOp.cancellable && !currentOp.cancel_requested"
+                title="Cancel — finishes the track(s) in progress, saves, skips the rest" @click.stop="cancelOp()">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
       </span>
     </template>
     <!-- Last finished operation (persists across reloads) -->
@@ -1509,8 +1520,9 @@
       <span class="statusbar-op" style="cursor:pointer"
             title="Click to view output" @click="openLastOpLog()">
         <span style="flex-shrink:0"
-              :style="lastOp.status !== 'done' ? 'color:#ff453a' : lastOp.failed_count > 0 ? 'color:#ff9f0a' : 'color:#30d158'"
-              x-text="lastOp.status !== 'done' ? '✗' : lastOp.failed_count > 0 ? '⚠' : '✓'"></span>
+              :style="lastOp.status === 'cancelled' ? 'color:var(--muted)' : lastOp.status !== 'done' ? 'color:#ff453a' : lastOp.failed_count > 0 ? 'color:#ff9f0a' : 'color:#30d158'"
+              :title="lastOp.status === 'cancelled' ? (lastOp.error || 'Cancelled') : ''"
+              x-text="lastOp.status === 'cancelled' ? '⊘' : lastOp.status !== 'done' ? '✗' : lastOp.failed_count > 0 ? '⚠' : '✓'"></span>
         <span style="color:var(--muted);flex-shrink:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px"
               x-text="opKindLabel(lastOp.kind) + (lastOp.total > 0 ? ' · ' + lastOp.total + ' tracks' : '') + (fmtOpDuration(lastOp) ? ' · ' + fmtOpDuration(lastOp) : '')"></span>
         <span class="statusbar-op-failed" x-show="lastOp.failed_count > 0" x-text="lastOp.failed_count + ' failed'"></span>
@@ -1937,6 +1949,12 @@
           <span x-show="(historyViewOp || currentOp).status === 'running'" class="op-log-badge op-log-badge-run">running</span>
           <span x-show="(historyViewOp || currentOp).status === 'done'"    class="op-log-badge op-log-badge-done">done</span>
           <span x-show="(historyViewOp || currentOp).status === 'error'"   class="op-log-badge op-log-badge-err">error</span>
+          <span x-show="(historyViewOp || currentOp).status === 'cancelled'" class="op-log-badge op-log-badge-cancel">cancelled</span>
+          <button class="manage-btn" style="font-size:11px;padding:2px 8px;margin-left:auto"
+                  x-show="!historyViewOp && currentOp?.status === 'running' && currentOp?.cancellable && !currentOp?.cancel_requested"
+                  @click="cancelOp()">Cancel</button>
+          <span x-show="!historyViewOp && currentOp?.status === 'running' && currentOp?.cancel_requested"
+                style="font-size:11px;color:var(--muted);margin-left:auto">Cancelling…</span>
           <span x-show="(historyViewOp || currentOp).failed_count > 0"     class="op-log-badge op-log-badge-warn"
                 x-text="(historyViewOp || currentOp).failed_count + ' failed'"></span>
           <button class="modal-close" @click="showOpLog = false; historyViewOp = null">&#x2715;</button>

@@ -41,3 +41,37 @@ def fs_type(mount: Path) -> str:
     except OSError:
         pass
     return ""
+
+
+def _unescape_mount_path(p: str) -> str:
+    # /proc/mounts escapes space, tab, newline and backslash as \040 \011 \012 \134
+    return p.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
+
+
+def mount_read_only(mount: Path) -> bool:
+    """True when the filesystem holding `mount` is mounted read-only.
+
+    Typical cause on iPods: an HFS+ volume that wasn't cleanly unmounted
+    (unplugged mid-operation) — Linux then mounts it read-only until
+    fsck.hfsplus has run ("Filesystem was not cleanly unmounted … mounting
+    read-only"). Longest-prefix match on /proc/mounts, so a pre-mounted
+    directory inside a mount (IPOD_MOUNT_POINT) works too.
+    """
+    if not mount.parts:
+        return False
+    target = str(mount).rstrip("/") or "/"
+    best, best_opts = "", ""
+    try:
+        with open("/proc/mounts") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                mp = _unescape_mount_path(parts[1]).rstrip("/") or "/"
+                if (target == mp or target.startswith(mp + "/") or mp == "/") and len(mp) >= len(best):
+                    best, best_opts = mp, parts[3]
+    except OSError:
+        best = ""
+    if best:
+        return "ro" in best_opts.split(",")
+    return mount.exists() and not os.access(mount, os.W_OK)

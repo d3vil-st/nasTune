@@ -4,6 +4,19 @@ All notable changes to nasTune are documented here, newest first.
 
 ---
 
+## [v0.12.3] — 2026-12-16
+
+### Added
+- **Cancel a running operation** — ✕ next to the progress in the status bar (or Cancel in the live log). The track(s) in progress are finished and saved, the rest is skipped, and nothing already done is undone: with gpod-utils 1.7.2 the tools stop gracefully on the signal and still write the iPod's database. Syncs, deletes, verify (incl. waveform generation), playlist operations and WALKMAN syncs can be cancelled; filesystem check, initialize, restore and rename can't (stopping them halfway would be worse than waiting). Cancelled operations show as ⊘ "cancelled" with how far they got
+
+### Changed
+- **gpod-utils bumped to 1.7.2:** every tool that writes to the iPod stops gracefully on a signal (finishes the track(s) in progress, writes the iTunesDB and the waveform database, exits 130 with a `stopped: …` line) and refuses to start on a read-only mount; gpod-verify saves its progress every 100 tracks while checksumming or generating waveforms, so an interrupted run resumes where it stopped; progress lines show an ETA
+
+### Fixed
+- **Operations on a read-only iPod now fail straight away** instead of after hours. An HFS+ iPod that was unplugged mid-operation gets mounted read-only by Linux until its filesystem is checked; nasTune didn't notice, so e.g. Generate seek bar waveforms read the whole library back and only failed at its final write (`cannot write the WaveformDB: … Read-only file system`). Every operation that changes the device (sync, delete, verify add/remove/waveforms, initialize, rename, restore, playlist edits, smart playlists, WALKMAN sync/delete) now checks first and stops with a pointer to **Device settings → Check filesystem**, and the device pane shows a warning while the device is read-only
+
+---
+
 ## [v0.12.2] — 2026-12-16
 
 ### Changed

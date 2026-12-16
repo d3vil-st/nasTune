@@ -75,6 +75,7 @@ def _restore_itunesdb_sync(mount: str, device_id: str, name: str) -> None:
 
 def _save_op_history(op: "_Op", device_id: str) -> None:
     # device_id is the iPod UUID (preferred) or sanitized devnode as fallback
+    op.apply_cancel()
     safe = re.sub(r"[^a-zA-Z0-9_\-]", "_", device_id)
     dir_path = _OP_HISTORY_DIR / safe
     dir_path.mkdir(parents=True, exist_ok=True)
@@ -107,7 +108,10 @@ _CP_TRACK_RE = re.compile(r'^\[\s*\d+/\d+\]\s+(.*?) -> (\{.*)$')
 # Lines meaning every remaining track would fail too — stop gpod-cp and abort the sync
 _CP_FATAL_MARKERS = ("failed write iPod database", "transcoding NOT available", "No space left on device")
 # gpod-verify -G progress: "waveforms: generating N" / "waveforms: generated i / N"
-_WAVE_GEN_RE = re.compile(r'^waveforms: (?:generated (\d+) / |generating )(\d+)\s*$')
+# (gpod-utils 1.7.2 appends " over T threads" / ", ETA …, saved")
+_WAVE_GEN_RE = re.compile(r'^waveforms: (?:generated (\d+) / |generating )(\d+)\b')
+# ", ETA 1m05s" that gpod-utils ≥ 1.7.2 appends to progress lines — not part of a failure reason
+_ETA_SUFFIX_RE = re.compile(r',\s*ETA\s+\S+$')
 # Consecutive failed tracks (no success/duplicate in between) treated as systemic
 CP_FAIL_STREAK_LIMIT = 25
 
@@ -134,6 +138,28 @@ async def _load_sync_settings(ipod_db_id: int | None = None) -> tuple[bool, int,
         return force_aac, max_threads, native_flac
     except Exception:
         return False, 0, False
+
+
+READ_ONLY_MSG = ("The device's filesystem is mounted read-only — it wasn't cleanly unmounted "
+                 "(e.g. unplugged during an operation). Run Device settings → Check filesystem, then try again.")
+
+
+def _fail_if_read_only(op: "_Op", mount: str, device_id: str = "") -> bool:
+    """Fail a write op up front when the device is mounted read-only.
+
+    Without this a long op (gpod-verify -G reading a whole library back, a big
+    sync) runs for hours and only fails at its final write.
+    """
+    from app.services.fs_utils import mount_read_only
+    if not mount or not mount_read_only(Path(mount)):
+        return False
+    log.error("%s: %s is mounted read-only — refusing %s", op.kind, mount, op.kind)
+    op.status = "error"
+    op.error = READ_ONLY_MSG
+    op.log.append(f"ERROR: {READ_ONLY_MSG}")
+    if device_id:
+        _save_op_history(op, device_id)
+    return True
 
 
 _OGG_EXTS = frozenset({'.ogg', '.oga', '.opus'})
@@ -172,6 +198,18 @@ def _classify_audio_path(path: str) -> str:
     return 'lossy'
 
 
+_NOT_CANCELLABLE = frozenset({"check_fs", "init_ipod", "restore_db", "rename_device"})
+
+
+async def _spawn(op: "_Op", *cmd, **kw) -> asyncio.subprocess.Process:
+    """create_subprocess_exec that registers the process on the op, so cancel() can signal it."""
+    proc = await asyncio.create_subprocess_exec(*cmd, **kw)
+    op._proc = proc
+    if op.cancel_requested and op.cancellable and proc.returncode is None:
+        proc.send_signal(signal.SIGINT)   # cancel arrived between two steps
+    return proc
+
+
 class _Op:
     def __init__(self, kind: str, total: int):
         self.kind = kind
@@ -189,6 +227,12 @@ class _Op:
         self._copied: list[str] = []                 # copied or duplicate → clears sync_failures
         # "waveforms: …" summaries from gpod-utils -W, per step ('copy' summed over gpod-cp runs, 'verify')
         self._waves: dict[str, dict[str, int]] = {}
+        # Cancel: the running gpod tool gets SIGINT (gpod-utils ≥ 1.7.2 finishes the items in
+        # hand, writes the iTunesDB/WaveformDB, prints "stopped: …" and exits 130); loops
+        # stop starting new batches/steps. fsck, init, restore and rename can't be cancelled.
+        self.cancellable = kind not in _NOT_CANCELLABLE
+        self.cancel_requested = False
+        self._proc: asyncio.subprocess.Process | None = None
 
     def add_wave_summary(self, step: str, counts: dict[str, int]) -> None:
         acc = self._waves.setdefault(step, dict.fromkeys(counts, 0))
@@ -203,10 +247,20 @@ class _Op:
         return (f"Waveforms: {cp['written']} made while copying, {cp['unchanged']} already there, "
                 f"{cp['skipped']} skipped")
 
+    def apply_cancel(self) -> None:
+        """A finished op whose cancel was requested ends as 'cancelled', not done/error."""
+        if self.cancel_requested and self.status in ("done", "error"):
+            self.status = "cancelled"
+            self.error = (f"Cancelled — {self.processed} of {self.total} done" if self.total
+                          else "Cancelled")
+
     def to_dict(self) -> dict:
+        self.apply_cancel()
         return {
             "kind": self.kind,
             "status": self.status,
+            "cancellable": self.cancellable,
+            "cancel_requested": self.cancel_requested,
             "total": self.total,
             "processed": self.processed,
             "current": self.current,
@@ -268,6 +322,28 @@ class OperationService:
         lines = self._op.log
         return {"lines": lines[from_line:], "total": len(lines)}
 
+    def cancel(self) -> str | None:
+        """Request cancel of the running op. Returns an error message, or None on success.
+
+        First call: SIGINT to the running gpod tool (graceful: it finishes the items in
+        hand and saves) and no further batches/steps start. A second call sends SIGINT
+        again, which gpod-utils treats as "quit now".
+        """
+        op = self._op
+        if op is None or op.status != "running":
+            return "No operation is running"
+        if not op.cancellable:
+            return f"This operation ({op.kind}) can't be cancelled safely — wait for it to finish"
+        if not op.cancel_requested:
+            op.cancel_requested = True
+            op.current = "Cancelling…"
+            op.log.append("Cancel requested — finishing the item(s) in progress, saving, then stopping")
+            log.info("op %s: cancel requested", op.kind)
+        proc = op._proc
+        if proc is not None and proc.returncode is None:
+            proc.send_signal(signal.SIGINT)
+        return None
+
     def is_busy(self) -> bool:
         return self._op is not None and self._op.status == "running"
 
@@ -299,7 +375,7 @@ class OperationService:
             op.log.append("[dry-run] skipped")
             return None
         env = {**os.environ, "IPOD_MOUNT_POINT": mount}
-        proc = await asyncio.create_subprocess_exec(
+        proc = await _spawn(op, 
             "gpod-rm", *ids_str,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
@@ -317,6 +393,8 @@ class OperationService:
         output = "\n".join(batch_lines)
         if output:
             log.debug("gpod-rm output:\n%s", output)
+        if op.cancel_requested:
+            return None   # stopped on request; the removals it committed stay
         if proc.returncode != 0:
             return output or f"gpod-rm exited {proc.returncode}"
         m = re.search(r'removed\s+(\d+)/(\d+)\s+items', output)
@@ -383,7 +461,7 @@ class OperationService:
             (ogg,         ogg_args),
             (lossy,       self._LOSSY_ARGS),
         ):
-            if not group:
+            if not group or op.cancel_requested:
                 continue
             fatal, n = await self._gpod_cp_exec(
                 group, extra_args, mount, op, proc_offset + total,
@@ -424,7 +502,7 @@ class OperationService:
                            proc_offset: int) -> tuple[str | None, int]:
         from app.services.waveforms import parse_summary
         env = {**os.environ, "IPOD_MOUNT_POINT": mount}
-        proc = await asyncio.create_subprocess_exec(
+        proc = await _spawn(op, 
             "gpod-cp", *args, *paths,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
@@ -463,7 +541,7 @@ class OperationService:
             reason = None
             tm = _CP_TRACK_RE.match(line)
             if tm:
-                src, rest = tm.group(1), tm.group(2)
+                src, rest = tm.group(1), _ETA_SUFFIX_RE.sub("", tm.group(2))
                 if rest.startswith("{ } "):
                     # "{ } track err - …" (unreadable / transcode failed) or "{ } No such file or directory"
                     reason = rest[4:].strip()
@@ -491,6 +569,8 @@ class OperationService:
         output = "\n".join(batch_lines)
         if output:
             log.debug("gpod-cp output:\n%s", output)
+        if op.cancel_requested:
+            return None, batch_total      # stopped on request; what it copied is committed
         if fatal:
             log.error("gpod-cp aborted: %s", fatal)
             return fatal, batch_total
@@ -514,11 +594,13 @@ class OperationService:
 
     async def _do_delete(self, op: _Op, track_ids: list, mount: str, device_id: str = "", devnode: str = "") -> None:
         try:
+            if _fail_if_read_only(op, mount, device_id):
+                return
             async with self._lock:
                 await _backup_itunesdb(mount, device_id, op)
                 track_ids = sorted(track_ids, key=lambda x: int(x), reverse=True)
                 i = 0
-                while i < len(track_ids):
+                while i < len(track_ids) and not op.cancel_requested:
                     batch = track_ids[i:i + BATCH_SIZE]
                     err = await self._gpod_rm_batch(batch, mount, op)
                     op.processed += len(batch)
@@ -614,7 +696,7 @@ class OperationService:
                 op.log.append("[dry-run] skipped")
                 continue
             env = {**os.environ, "IPOD_MOUNT_POINT": mount}
-            proc = await asyncio.create_subprocess_exec(
+            proc = await _spawn(op, 
                 "gpod-tag", "--rating", str(stars), *ids_str,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
@@ -712,7 +794,7 @@ class OperationService:
                 op.log.append("[dry-run] skipped")
                 continue
             env = {**os.environ, "IPOD_MOUNT_POINT": mount}
-            proc = await asyncio.create_subprocess_exec(
+            proc = await _spawn(op, 
                 "gpod-tag", "--playcount", str(count), *ids_str,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
@@ -737,7 +819,7 @@ class OperationService:
             op.log.append("[dry-run] skipped")
             return None
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await _spawn(op, 
                 "gpod-playlist", "-M", mount, *args,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
@@ -838,6 +920,8 @@ class OperationService:
 
     async def _do_playlist_delete(self, op: _Op, mount: str, name: str, device_id: str = "", devnode: str = "") -> None:
         try:
+            if _fail_if_read_only(op, mount, device_id):
+                return
             async with self._lock:
                 await _backup_itunesdb(mount, device_id, op)
                 op.current = f"Deleting playlist '{name}'"
@@ -866,6 +950,8 @@ class OperationService:
                                 create: bool, device_id: str = "", devnode: str = "") -> None:
         """Add/remove tracks on a regular device playlist (gpod-playlist -a / -r)."""
         try:
+            if _fail_if_read_only(op, mount, device_id):
+                return
             async with self._lock:
                 await _backup_itunesdb(mount, device_id, op)
                 op.current = f"Updating playlist '{name}'"
@@ -906,6 +992,8 @@ class OperationService:
         then create it with real SPL rules (gpod-playlist -c <name> -S)."""
         from app.services import smart_playlists as spl
         try:
+            if _fail_if_read_only(op, mount, device_id):
+                return
             async with self._lock:
                 await _backup_itunesdb(mount, device_id, op)
                 name = spec["name"]
@@ -945,6 +1033,8 @@ class OperationService:
 
     async def _do_sync(self, op: _Op, copy_paths: list[str], delete_ids: list, mount: str, device_id: str = "", media_type: str = "music", ipod_db_id: int | None = None, devnode: str = "", playlist: dict | None = None, copy_groups: dict[str, list[str]] | None = None) -> None:
         try:
+            if _fail_if_read_only(op, mount, device_id):
+                return
             force_aac, threads, native_flac = await _load_sync_settings(ipod_db_id=ipod_db_id)
             groups = list(copy_groups.items()) if copy_groups else [(media_type, copy_paths)]
             gen_waves = await self._sync_gen_waves(op, ipod_db_id, device_id) if any(p for _, p in groups) else False
@@ -953,7 +1043,7 @@ class OperationService:
                 # Delete highest IDs first so lower IDs don't shift after each batch commit
                 delete_ids = sorted(delete_ids, key=lambda x: int(x), reverse=True)
                 i = 0
-                while i < len(delete_ids):
+                while i < len(delete_ids) and not op.cancel_requested:
                     batch = delete_ids[i:i + BATCH_SIZE]
                     err = await self._gpod_rm_batch(batch, mount, op)
                     op.processed += len(batch)
@@ -968,7 +1058,7 @@ class OperationService:
                 for group_mt, group_paths in groups:
                     media_type_args = ['--tracks-media-type', group_mt] if group_mt in ('audiobook', 'podcast') else []
                     i = 0
-                    while i < len(group_paths):
+                    while i < len(group_paths) and not op.cancel_requested:
                         batch = group_paths[i:i + BATCH_SIZE]
                         err, batch_tracks = await self._gpod_cp_batch(
                             batch, mount, op, proc_offset=len(delete_ids) + copy_offset,
@@ -989,6 +1079,17 @@ class OperationService:
                         i += BATCH_SIZE
 
                 self._log_failed_tracks(op)
+                if op.cancel_requested:
+                    # Stopped on request: what was copied is committed; skip playlist/rating/
+                    # played/smart-playlist steps (each would be another gpod tool run).
+                    await _update_sync_failures(op, record=False)
+                    op.log.append(f"Sync cancelled — {op.processed} of {op.total} done; "
+                                  "playlist, rating and smart playlist steps skipped")
+                    op.status = "done"        # reported as 'cancelled' (apply_cancel)
+                    op.current = ""
+                    if device_id:
+                        _save_op_history(op, device_id)
+                    return
                 await _update_sync_failures(op, record=True)
 
                 lib = None
@@ -1031,6 +1132,8 @@ class OperationService:
 
     async def _do_verify(self, op: _Op, mode: str, mount: str, device_id: str, devnode: str = "") -> None:
         try:
+            if mode != "check" and _fail_if_read_only(op, mount, device_id):
+                return
             flag = {"add": "--add", "delete": "--delete", "waveforms": "-G"}.get(mode)
             cmd = ["gpod-verify", "-M", mount] + ([flag] if flag else [])
             if mode == "waveforms":
@@ -1054,7 +1157,7 @@ class OperationService:
                         _save_op_history(op, device_id)
                     return
                 try:
-                    proc = await asyncio.create_subprocess_exec(
+                    proc = await _spawn(op, 
                         *cmd,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.STDOUT,
@@ -1072,7 +1175,10 @@ class OperationService:
                                 op.total = int(m.group(2))
                             op.current = f"Waveforms {op.processed}/{op.total}"
                     await proc.wait()
-                    if proc.returncode != 0:
+                    if op.cancel_requested:
+                        op.status = "done"    # reported as 'cancelled'; gpod-verify saved what it finished
+                        op.current = ""
+                    elif proc.returncode != 0:
                         op.status = "error"
                         op.error = f"gpod-verify exited {proc.returncode}"
                     else:
@@ -1097,6 +1203,8 @@ class OperationService:
 
     async def _do_init_ipod(self, op: _Op, mount: str, device_id: str, devnode: str = "") -> None:
         try:
+            if _fail_if_read_only(op, mount, device_id):
+                return
             async with self._lock:
                 from app.services.ipod import (SYSINFO_EXTENDED, checksum_ipod_name,
                                                ensure_sysinfo_extended)
@@ -1123,7 +1231,7 @@ class OperationService:
                     op.status = "done"
                     return
                 try:
-                    proc = await asyncio.create_subprocess_exec(
+                    proc = await _spawn(op, 
                         *cmd,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.STDOUT,
@@ -1162,6 +1270,8 @@ class OperationService:
     async def _do_rename_device(self, op: _Op, mount: str, old_name: str, new_name: str,
                                 device_id: str, devnode: str = "") -> None:
         try:
+            if _fail_if_read_only(op, mount, device_id):
+                return
             async with self._lock:
                 await _backup_itunesdb(mount, device_id, op)
                 op.current = f"Renaming iPod to '{new_name}'"
@@ -1189,6 +1299,8 @@ class OperationService:
 
     async def _do_restore_itunesdb(self, op: _Op, mount: str, name: str, device_id: str, devnode: str = "") -> None:
         try:
+            if _fail_if_read_only(op, mount, device_id):
+                return
             async with self._lock:
                 op.current = f"Restoring iTunesDB from {name}"
                 op.log.append(f"restore iTunesDB <- {name}")
@@ -1243,7 +1355,7 @@ class OperationService:
 
                 op.log.append(f"$ {' '.join(cmd)}")
                 try:
-                    proc = await asyncio.create_subprocess_exec(
+                    proc = await _spawn(op, 
                         *cmd,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
@@ -1320,6 +1432,8 @@ class OperationService:
                                    walkman_db_id: int, device_id: str, devnode: str = "") -> None:
         import aiosqlite
         try:
+            if _fail_if_read_only(op, mount, device_id):
+                return
             async with self._lock:
                 mount_path = Path(mount)
                 async with aiosqlite.connect(_DB_PATH) as db:
@@ -1387,6 +1501,8 @@ class OperationService:
                                  devnode: str = "") -> None:
         import aiosqlite
         try:
+            if _fail_if_read_only(op, mount, device_id):
+                return
             async with self._lock:
                 mount_path = Path(mount)
                 music_dir = mount_path / music_path
@@ -1407,6 +1523,8 @@ class OperationService:
                             del_rows = await cur.fetchall()
 
                     for row_id, rel_path in del_rows:
+                        if op.cancel_requested:
+                            break
                         full = mount_path / rel_path
                         op.log.append(f"$ rm {full}")
                         try:
@@ -1441,6 +1559,8 @@ class OperationService:
                 # 2. Copy — track destination files so we can index them in the DB immediately
                 newly_copied: list[Path] = []
                 for src_str in copy_paths:
+                    if op.cancel_requested:
+                        break
                     src = Path(src_str)
                     try:
                         rel = _find_rel(src, source_roots)
@@ -1457,6 +1577,8 @@ class OperationService:
                             op.current = src.name
                         else:
                             for fpath in sorted(src.rglob('*')):
+                                if op.cancel_requested:
+                                    break
                                 if not fpath.is_file():
                                     continue
                                 fdest = dest / fpath.relative_to(src)

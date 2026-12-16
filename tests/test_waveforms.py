@@ -297,3 +297,6 @@ class GpodSupportTests(unittest.TestCase):
         self.assertEqual(_WAVE_GEN_RE.match("waveforms: generating 812").groups(), (None, "812"))
         self.assertEqual(_WAVE_GEN_RE.match("waveforms: generated 100 / 812").groups(), ("100", "812"))
         self.assertIsNone(_WAVE_GEN_RE.match("waveforms: 3 written, 0 unchanged, 0 skipped, 0 deleted"))
+        # gpod-utils 1.7.2 suffixes
+        self.assertEqual(_WAVE_GEN_RE.match("waveforms: generating 4235 over 4 threads").groups(), (None, "4235"))
+        self.assertEqual(_WAVE_GEN_RE.match("waveforms: generated 2700 / 4235, ETA 31m12s, saved").groups(), ("2700", "4235"))

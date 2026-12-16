@@ -59,6 +59,20 @@ function selectionModule() {
 
     get opRunning() { return this.currentOp?.status === 'running'; },
 
+    // Cancel the running op: the gpod tool finishes the item(s) in hand and saves, no new batches start.
+    async cancelOp() {
+      const op = this.currentOp;
+      if (!op || op.status !== 'running' || !op.cancellable || op.cancel_requested) return;
+      const what = this.opKindLabel(op.kind).toLowerCase();
+      if (!confirm(`Cancel this ${what}?\n\nThe track(s) in progress are finished and saved; the rest is skipped. Nothing already done is undone.`)) return;
+      try {
+        const r = await fetch('/operations/cancel', { method: 'POST' });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) { alert(data.detail || 'Could not cancel'); return; }
+        op.cancel_requested = true;
+      } catch (e) { alert('Could not cancel: ' + e.message); }
+    },
+
     // ── Storage bar ──────────────────────────────────────────────────
 
     get deviceSelectedTracks() {
@@ -563,6 +577,7 @@ function selectionModule() {
             existing.processed = op.processed;
             existing.current = op.current;
             existing.failed_count = op.failed_count;
+            existing.cancel_requested = op.cancel_requested;
           } else {
             this.currentOp = op;
           }

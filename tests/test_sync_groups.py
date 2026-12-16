@@ -67,3 +67,46 @@ class SyncGroupTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReadOnlyGuardTests(unittest.TestCase):
+    """Write ops must refuse up front on a read-only mount instead of failing hours later."""
+
+    def test_mount_read_only_parses_proc_mounts(self):
+        from unittest import mock
+        from app.services import fs_utils
+        fake = ("/dev/sdf2 /mnt/ipods/sdf2 hfsplus ro,sync,relatime,umask=22 0 0\n"
+                "/dev/sdg1 /mnt/ipods/sdg1 vfat rw,sync,relatime 0 0\n"
+                "/dev/sdh1 /mnt/my\\040ipod vfat ro,relatime 0 0\n"
+                "overlay / overlay rw,relatime 0 0\n")
+        with mock.patch("builtins.open", mock.mock_open(read_data=fake)):
+            self.assertTrue(fs_utils.mount_read_only(Path("/mnt/ipods/sdf2")))
+            self.assertTrue(fs_utils.mount_read_only(Path("/mnt/ipods/sdf2/iPod_Control")))   # inside the mount
+            self.assertFalse(fs_utils.mount_read_only(Path("/mnt/ipods/sdg1")))
+            self.assertTrue(fs_utils.mount_read_only(Path("/mnt/my ipod")))                  # escaped space
+            self.assertFalse(fs_utils.mount_read_only(Path("/data")))                        # falls to "/" (rw)
+
+    def test_sync_and_verify_refuse_immediately(self):
+        from unittest import mock
+        from app.services import operations as ops
+        svc = OperationService()
+        calls = []
+
+        async def no_exec(*a, **kw):
+            calls.append(a)
+            return None, 0
+        svc._gpod_cp_exec = no_exec
+
+        async def run(start):
+            await start
+            while svc._op.status == "running":
+                await asyncio.sleep(0.01)
+            return svc._op
+
+        with mock.patch("app.services.fs_utils.mount_read_only", return_value=True):
+            op = asyncio.run(run(svc.run_sync(["/m/a.mp3"], [], "/mnt/ipods/sdf2")))
+            self.assertEqual((op.status, op.error), ("error", ops.READ_ONLY_MSG))
+            self.assertEqual(calls, [])
+            op = asyncio.run(run(svc.run_verify("waveforms", "/mnt/ipods/sdf2")))
+            self.assertEqual((op.status, op.error), ("error", ops.READ_ONLY_MSG))
+            self.assertFalse(any(l.startswith("$ gpod-verify") for l in op.log))
