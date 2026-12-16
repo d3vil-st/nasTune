@@ -292,6 +292,7 @@ def _plex_track_meta(md: dict) -> dict:
     user_rating = md.get("userRating")
     part_file = None
     media = md.get("Media") or []
+    stream = _audio_stream(media)
     if media:
         parts = media[0].get("Part") or []
         if parts:
@@ -308,7 +309,21 @@ def _plex_track_meta(md: dict) -> dict:
         "rating": min(5, round(user_rating / 2)) if user_rating else None,
         "playcount": md.get("viewCount") or 0,
         "file": part_file,
+        "updated_at": md.get("updatedAt"),
+        # Only present when the response includes Part.Stream (per-item
+        # metadata, or a listing with includeElements=Stream) — see waveforms.py
+        "audio_stream_id": str(stream["id"]) if stream else None,
+        "has_loudness": "loudness" in stream if stream else None,
     }
+
+
+def _audio_stream(media: list) -> dict | None:
+    for m in media:
+        for part in m.get("Part") or []:
+            for s in part.get("Stream") or []:
+                if s.get("streamType") == 2 and s.get("id") is not None:
+                    return s
+    return None
 
 
 def _keys_for(t: dict) -> list[str]:
@@ -406,14 +421,33 @@ async def _music_section_keys() -> list[str]:
 PAGE_SIZE = 1000
 
 
-async def iter_all_tracks():
-    """Yield pages (lists) of normalized track dicts across all music sections."""
+async def count_all_tracks() -> int:
+    """Total tracks across all music sections (container size 0: counts only)."""
+    total = 0
+    for section in await _music_section_keys():
+        data = await _server(
+            f"/library/sections/{section}/all", {"type": "10"},
+            extra_headers={"X-Plex-Container-Start": "0", "X-Plex-Container-Size": "0"},
+        )
+        total += data.get("MediaContainer", {}).get("totalSize") or 0
+    return total
+
+
+async def iter_all_tracks(include_streams: bool = False):
+    """Yield pages (lists) of normalized track dicts across all music sections.
+
+    include_streams adds Part.Stream to the listing (includeElements=Stream) so
+    audio_stream_id is filled — about 2x the payload, so only when needed.
+    """
+    params = {"type": "10"}
+    if include_streams:
+        params["includeElements"] = "Stream"
     for section in await _music_section_keys():
         start = 0
         while True:
             data = await _server(
                 f"/library/sections/{section}/all",
-                {"type": "10"},
+                params,
                 extra_headers={
                     "X-Plex-Container-Start": str(start),
                     "X-Plex-Container-Size": str(PAGE_SIZE),
@@ -559,8 +593,8 @@ async def _run_import() -> None:
     try:
         now = int(time.time())
         source_index = await load_source_index()
-        async for page, total in iter_all_tracks():
-            _import_status["total"] = max(_import_status["total"], total)
+        _import_status["total"] = await count_all_tracks()
+        async for page, _ in iter_all_tracks():
             await match_to_sources(page, index=source_index)
             await cache_plex_tracks(page)
 
@@ -603,6 +637,9 @@ async def _run_import() -> None:
         log.info("Plex import done: %d tracks, %d rated, %d played",
                  _import_status["processed"], _import_status["ratings"],
                  _import_status["playcounts"])
+        from app.services import waveforms
+        if await waveforms.build_after_import_enabled() and waveforms.start_waveform_build():
+            log.info("Plex import: starting waveform build (waveforms_after_import)")
     except Exception as exc:
         log.exception("Plex import failed")
         _import_status.update(status="error", error=str(exc))

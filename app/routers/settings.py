@@ -14,6 +14,7 @@ class SettingsBody(BaseModel):
     force_aac: bool = False
     native_flac: bool = False
     max_threads: int = 0
+    waveforms_after_import: bool = False
 
 
 @router.get("/settings")
@@ -30,6 +31,7 @@ async def get_settings():
         "native_flac": stored.get("native_flac", "false") == "true",
         "max_threads": max_threads,
         "cpu_count": cpu_count,
+        "waveforms_after_import": stored.get("waveforms_after_import", "false") == "true",
     })
 
 
@@ -47,6 +49,10 @@ async def save_settings(body: SettingsBody):
         await db.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
             ("max_threads", str(max(0, body.max_threads))),
+        )
+        await db.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            ("waveforms_after_import", "true" if body.waveforms_after_import else "false"),
         )
         await db.commit()
     return {"ok": True}

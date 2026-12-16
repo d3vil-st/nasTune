@@ -190,6 +190,16 @@ Once linked, the **Playlists** media type's Sources tab shows your Plex audio pl
 - **Import** (**Import ratings** button in the Sources bar, ♪ Playlists tab — admin only) walks the whole Plex music library and merges `userRating` (converted 0–10 → 1–5 stars) and `viewCount` into nasTune's shared rating/play-count tables — highest value wins, so re-importing is safe. Imported ratings flow to the iPod on the next sync via `gpod-tag`.
 - **Push-back**: rating a track in the nasTune UI (device or source pane) updates Plex within seconds. Clearing a rating clears it in Plex too.
 
+### Waveforms
+
+Plex's loudness analysis keeps a loudness curve for every track (10 values per second, in dB) — the data Plexamp draws in its seek bar. **Build waveforms** (Sources bar, ♪ Playlists tab — admin only) fetches it for every track in your Plex music libraries and stores a compact waveform sized for the iPod Classic's screen: 204 values (one per pixel column of the Now Playing progress bar) × ±12 px, drawn solid like Plexamp's seek bar, ready for a later step to put on the device. The track detail panel shows a preview when a track has one.
+
+- Re-running only fetches new or changed tracks (tracks Plex hasn't analysed yet are retried every run); tracks removed from Plex are cleaned up
+- Settings → Plex → **Build waveforms after import** runs it automatically after each ratings import
+- Files live in `/data/waveforms/` — `<hh>/<sha1(track key)>.wave` (12-byte header + one byte per bar, format documented in `app/services/waveforms.py`) plus the raw curve as `.levels.gz`, so the device format can be re-generated without calling Plex. About 2.7 KB per track (216-byte `.wave` + ~2.5 KB curve)
+- On the iPod (for custom firmware's Now Playing screen): turn on **Seek bar waveforms** in an iPod's device settings and every sync adds a waveform for each copied track to the iPod's waveform database (`iPod_Control/Waveforms`, about 1 MB per 5,000 tracks); **Verify Library → Generate seek bar waveforms** fills in tracks already on the iPod (slow the first time: it reads the library back over USB). gpod-utils makes these from the audio itself, the same way as the Plex build, so it works without Plex. Needs gpod-utils 1.7.0 (the image's version)
+- `GET /waveforms/<track key>.wave` serves the raw file, `.json` the decoded bars; `POST /waveforms/batch` looks up a list of tracks by tags (the track-list column)
+
 ### Sign in with Plex
 
 Settings → Plex → **Require Plex sign-in** gates the entire app behind Plex login:
@@ -243,6 +253,8 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 IPOD_MOUNT_POINT=/mnt/ipod uvicorn app.main:app --reload --port 8080
+
+python -m unittest discover -s tests   # unit tests, no extra dependencies
 ```
 
 `gpod-ls` and `ffmpeg` must be on `PATH`. Without a connected iPod the app starts normally with an empty device list — the source library scanner works independently.

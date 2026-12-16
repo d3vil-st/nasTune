@@ -3,8 +3,8 @@ function settingsModule() {
     // Global settings modal
     showSettings: false,
     settingsCpuCount: 1,
-    settings: { force_aac: false, native_flac: false, max_threads: 1 },
-    settingsDraft: { force_aac: false, native_flac: false, max_threads: 1 },
+    settings: { force_aac: false, native_flac: false, max_threads: 1, waveforms_after_import: false },
+    settingsDraft: { force_aac: false, native_flac: false, max_threads: 1, waveforms_after_import: false },
 
     // Device settings modal (independent from global)
     showDeviceSettings: false,
@@ -67,7 +67,8 @@ function settingsModule() {
         if (!r.ok) return;
         const data = await r.json();
         this.settingsCpuCount = data.cpu_count;
-        this.settings = { force_aac: data.force_aac, native_flac: data.native_flac, max_threads: data.max_threads };
+        this.settings = { force_aac: data.force_aac, native_flac: data.native_flac, max_threads: data.max_threads,
+                          waveforms_after_import: !!data.waveforms_after_import };
         this.settingsDraft = { ...this.settings };
       } catch (e) { console.error('loadSettings:', e); }
     },

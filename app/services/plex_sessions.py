@@ -194,7 +194,8 @@ _ADMIN_PATHS = {
     ("POST", "/settings"),
     ("POST", "/artwork/cache/drop"),
 }
-_ADMIN_PREFIXES = ("/plex/link", "/plex/unlink", "/plex/auth", "/plex/import", "/plex/users")
+_ADMIN_PREFIXES = ("/plex/link", "/plex/unlink", "/plex/auth", "/plex/import", "/plex/users",
+                   "/plex/waveforms")
 
 
 def _cookie_from_scope(scope: dict, name: str) -> str:

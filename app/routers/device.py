@@ -184,8 +184,8 @@ def _resolve_device_id(devnode: str) -> str:
 
 @router.post("/library/verify")
 async def verify_library(body: VerifyBody):
-    if body.mode not in ("add", "delete", "check"):
-        raise HTTPException(422, "mode must be 'add', 'delete', or 'check'")
+    if body.mode not in ("add", "delete", "check", "waveforms"):
+        raise HTTPException(422, "mode must be 'add', 'delete', 'check' or 'waveforms'")
     mount = await _get_mount(body.devnode)  # iPod-only; mounts on demand; raises for WALKMAN
     device_id = _resolve_device_id(body.devnode)
     await op_service.run_verify(body.mode, mount, device_id, devnode=body.devnode)
@@ -477,6 +477,7 @@ class DeviceSettingsBody(BaseModel):
     force_aac: int | None = None  # None=global, 0=off, 1=on
     native_flac: int | None = None  # skip FLAC transcoding (iPod only); None=global, 0=off, 1=on
     auto_sync: bool = False       # run sync rules automatically on connect (iPod only)
+    waveforms: bool = False       # generate seek-bar waveforms during sync, gpod-cp -G (iPod only)
     sync_rules: list[dict] = []
 
 
@@ -559,7 +560,7 @@ async def save_device_settings_endpoint(devnode: str = Query(...), body: DeviceS
         raise HTTPException(404, "Device not yet registered — load its library first")
     from app.services.ipod_db import save_device_settings
     await save_device_settings(db_id, body.force_aac, body.sync_rules, device_type, auto_sync=body.auto_sync,
-                               native_flac=body.native_flac)
+                               native_flac=body.native_flac, waveforms=body.waveforms)
     return {"ok": True}
 
 
@@ -573,7 +574,7 @@ async def get_known_device_settings(device_id: int, device_type: str = "ipod"):
 async def save_known_device_settings(device_id: int, body: DeviceSettingsBody, device_type: str = "ipod"):
     from app.services.ipod_db import save_device_settings
     await save_device_settings(device_id, body.force_aac, body.sync_rules, device_type, auto_sync=body.auto_sync,
-                               native_flac=body.native_flac)
+                               native_flac=body.native_flac, waveforms=body.waveforms)
     return {"ok": True}
 
 

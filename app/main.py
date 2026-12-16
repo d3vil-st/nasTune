@@ -37,7 +37,7 @@ from app.routers.device import router as device_router
 from app.routers.walkman import router as walkman_router
 from app.routers.settings import router as settings_router
 from app.routers.auth import router as auth_router
-from app.routers.plex import router as plex_router
+from app.routers.plex import router as plex_router, waveform_files_router
 from app.routers.smart_playlists import router as smart_playlists_router
 
 log = logging.getLogger(__name__)
@@ -78,6 +78,7 @@ app.include_router(walkman_router)
 app.include_router(settings_router)
 app.include_router(auth_router)
 app.include_router(plex_router)
+app.include_router(waveform_files_router)
 app.include_router(smart_playlists_router)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")

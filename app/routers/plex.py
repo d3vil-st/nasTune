@@ -4,11 +4,12 @@ import time
 
 import httpx
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from app.services import plex as plex_svc
 from app.services import plex_sessions as sessions
+from app.services import waveforms
 
 log = logging.getLogger(__name__)
 
@@ -281,3 +282,89 @@ async def start_import():
 @router.get("/import/status")
 async def import_status():
     return plex_svc.import_status()
+
+
+# ── waveforms (seekprint) ────────────────────────────────────────────────────
+
+@router.post("/waveforms/build")
+async def start_waveform_build():
+    if not await plex_svc.is_linked():
+        raise HTTPException(400, "No Plex server linked")
+    if not waveforms.start_waveform_build():
+        raise HTTPException(409, "Waveform build already running")
+    return {"ok": True}
+
+
+@router.get("/waveforms/status")
+async def waveform_status():
+    return {**waveforms.waveform_status(), **await waveforms.disk_usage()}
+
+
+# Served outside /plex so any signed-in user (track-list column) can read them.
+# `:path` because a symbol-only track key may contain '/'.
+waveform_files_router = APIRouter(tags=["waveforms"])
+
+
+class WaveTrack(BaseModel):
+    id: int | str
+    title: str = ""
+    album: str = ""
+    artist: str = ""
+    albumartist: str = ""
+    track_nr: int | None = None
+    disc_nr: int | None = None
+
+
+class WaveBatchBody(BaseModel):
+    tracks: list[WaveTrack]
+
+
+def _wave_keys(t) -> list[str]:
+    """Candidate keys in the order the build stores them: track artist, then album artist."""
+    from app.services.track_key import track_key as _tk
+    return [_tk(a, t.album, t.track_nr, t.disc_nr, t.title)
+            for a in dict.fromkeys(x for x in (t.artist, t.albumartist) if x)]
+
+
+@waveform_files_router.post("/waveforms/batch")
+async def waveform_batch(body: WaveBatchBody):
+    """Bars for a list of library tracks (track-list column): {id: [bars], half_height}.
+
+    One request per visible track list instead of one per row. Tracks without
+    a waveform are simply absent from the result.
+    """
+    if len(body.tracks) > 2000:
+        raise HTTPException(413, "At most 2000 tracks per request")
+    cands = {t.id: _wave_keys(t) for t in body.tracks}
+    found = await waveforms.get_waveforms([k for ks in cands.values() for k in ks])
+    out, half = {}, None
+    for tid, ks in cands.items():
+        data = next((found[k] for k in ks if k in found), None)
+        if data is None:
+            continue
+        try:
+            w = waveforms.parse_wave(data)
+        except ValueError:
+            continue
+        out[str(tid)] = w["bars"]
+        half = half or w["half_height"]
+    return {"half_height": half, "waves": out}
+
+
+@waveform_files_router.get("/waveforms/{track_key:path}.wave")
+async def waveform_raw(track_key: str):
+    data = await waveforms.get_waveform(track_key)
+    if data is None:
+        raise HTTPException(404, "No waveform for this track")
+    return Response(data, media_type="application/octet-stream")
+
+
+@waveform_files_router.get("/waveforms/{track_key:path}.json")
+async def waveform_json(track_key: str):
+    data = await waveforms.get_waveform(track_key)
+    if data is None:
+        raise HTTPException(404, "No waveform for this track")
+    try:
+        return {"track_key": track_key, **waveforms.parse_wave(data)}
+    except ValueError as exc:
+        raise HTTPException(500, f"Corrupt waveform file: {exc}")

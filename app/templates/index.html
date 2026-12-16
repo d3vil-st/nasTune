@@ -366,6 +366,11 @@
             :disabled="plexImport?.status === 'running'"
             title="Pull star ratings and play counts from Plex into the shared library database"
             @click="startPlexImport()">Import ratings</button>
+    <span x-show="mediaType === 'playlist' && plexWaveforms" style="font-size:11px;color:var(--muted)" x-text="plexWaveformsLabel()"></span>
+    <button class="manage-btn" x-show="mediaType === 'playlist' && plexStatus?.linked && plexIsAdmin"
+            :disabled="plexWaveforms?.status === 'running'"
+            title="Fetch Plex loudness data for every track and store compact iPod-sized waveforms"
+            @click="startWaveformBuild()">Build waveforms</button>
     <button class="manage-btn" x-show="mediaType === 'playlist' && plexPlaylist && selectedDevnode && !selectedDevice?.is_walkman"
             :disabled="currentOp?.status === 'running' || plexPlaylist?.matched_count === 0"
             :title="plexPlaylist?.matched_count === 0 ? 'No playlist tracks matched in your NAS sources' : (plexSyncablePaths.length ? plexSyncablePaths.length + ' track(s) will be copied' : 'All matched tracks are already on the device — playlist will be updated')"
@@ -552,13 +557,14 @@
         <div class="col-heading" @click="mediaType === 'podcast' ? pickArtist(null) : pickAlbum(null)">
           <span x-text="selectedAlbum || devLabels.trackLabel"></span>
         </div>
-        <div class="tracks-head">
+        <div class="tracks-head" :style="showWaveCol ? 'grid-template-columns: 16px 36px 1fr 120px 80px 50px 66px 72px;' : ''">
           <input type="checkbox" class="row-cb" @click.stop x-show="selectedAlbum"
                  :checked="allCurrentTracksSelected()"
                  x-effect="$el.indeterminate = someCurrentTracksSelected() && !allCurrentTracksSelected()"
                  @change="toggleAllCurrentTracks($event.target.checked)">
           <span style="text-align:right">#</span>
           <span>Title</span>
+          <span x-show="showWaveCol"></span>
           <span style="text-align:right">Rating</span>
           <span style="text-align:right">Time</span>
           <span style="text-align:center">Format</span>
@@ -595,7 +601,7 @@
             <div>
               <template x-for="(t, i) in currentTracks" :key="t.id">
                 <div class="track-row"
-                     style="grid-template-columns: 16px 8px 36px 1fr 54px 50px 66px 72px;"
+                     :style="'grid-template-columns: 16px 8px 36px 1fr ' + (showWaveCol ? '120px 80px ' : '54px ') + '50px 66px 72px;'"
                      :class="{ active: selectedTrack?.id === t.id, missing: t.missing, 'not-in-src': !isTrackInSrc(t, selectedArtist === '__ALL__' ? '' : selectedArtist, selectedAlbum), 'now-playing': isCurrentTrack(t), 'disc-sep-before': t.disc_nr > 0 && (i === 0 ? currentTracks.some(x => x.disc_nr > 0 && x.disc_nr !== t.disc_nr) : t.disc_nr !== currentTracks[i-1].disc_nr) }"
                      :data-disc-nr="t.disc_nr || ''"
                      @click="_focusedCol = 'track'; openDetail(t)">
@@ -615,6 +621,7 @@
                     <span x-text="t.title"></span>
                     <span class="t-date" x-show="mediaType === 'podcast' && t.year > 0" x-text="t.year"></span>
                   </span>
+                  <span class="t-wave" x-show="showWaveCol"><svg x-show="rowWaves.dev[t.id]" :view-box.camel="'0 0 ' + (rowWaves.dev[t.id]?.length || 1) + ' ' + rowWaveHalf * 2" preserveAspectRatio="none" aria-hidden="true"><path :d="rowWavePath('dev', t)"></path></svg></span>
                   <span class="t-rating" @click.stop x-data="{ hov: 0 }" @mouseleave="hov = 0"><template x-for="s in [1,2,3,4,5]" :key="s"><span class="sp-s" :class="{ lit: s <= (hov || Math.round((t.rating||0)/20)) }" @mouseenter="hov = s" @click.stop="setIpodRating(t, s === Math.round((t.rating||0)/20) ? 0 : s)">★</span></template></span>
                   <span class="t-dur" x-text="fmtDur(t.duration_ms)"></span>
                   <span class="t-fmt-cell">
@@ -843,7 +850,7 @@
             <div>
               <template x-for="(t, i) in srcCurrentTracks" :key="t.id">
                 <div class="track-row"
-                     style="grid-template-columns: 16px 8px 36px 1fr 54px 50px 66px 72px;"
+                     :style="'grid-template-columns: 16px 8px 36px 1fr ' + (showWaveCol ? '120px 80px ' : '54px ') + '50px 66px 72px;'"
                      :class="{ active: srcSelectedTrack?.id === t.id, 'now-playing': isSrcCurrentTrack(t), 'disc-sep-before': t.disc_nr > 0 && (i === 0 ? srcCurrentTracks.some(x => x.disc_nr > 0 && x.disc_nr !== t.disc_nr) : t.disc_nr !== srcCurrentTracks[i-1].disc_nr) }"
                      :data-disc-nr="t.disc_nr || ''"
                      @click="_focusedCol = 'track'; openSrcDetail(t)">
@@ -863,6 +870,7 @@
                     <span x-text="t.title"></span>
                     <span class="t-date" x-show="mediaType === 'podcast' && (t.pub_date || t.year > 0)" x-text="fmtPubDate(t.pub_date || t.year)"></span>
                   </span>
+                  <span class="t-wave" x-show="showWaveCol"><svg x-show="rowWaves.src[t.id]" :view-box.camel="'0 0 ' + (rowWaves.src[t.id]?.length || 1) + ' ' + rowWaveHalf * 2" preserveAspectRatio="none" aria-hidden="true"><path :d="rowWavePath('src', t)"></path></svg></span>
                   <span class="t-rating" @click.stop x-data="{ hov: 0 }" @mouseleave="hov = 0"><template x-for="s in [1,2,3,4,5]" :key="s"><span class="sp-s" :class="{ lit: s <= (hov || (t.rating||0)) }" @mouseenter="hov = s" @click.stop="setSrcRating(t, s === (t.rating||0) ? 0 : s)">★</span></template></span>
                   <span class="t-dur" x-text="fmtDur(t.duration_ms)"></span>
                   <span class="t-fmt-cell">
@@ -1626,7 +1634,20 @@
                 </div>
               </label>
 
-              <div style="font-size:11px;color:var(--muted)">Import ratings &amp; play counts from Plex — <strong>Playlists</strong> tab, Sources bar.</div>
+              <div style="font-size:11px;color:var(--muted)">Import ratings &amp; play counts and build waveforms from Plex — <strong>Playlists</strong> tab, Sources bar.</div>
+
+              <label class="setting-row" style="cursor:pointer">
+                <div style="flex:1">
+                  <div style="font-size:13px;font-weight:500;color:var(--text)">Build waveforms after import</div>
+                  <div style="font-size:11px;color:var(--muted);margin-top:2px">After a ratings import finishes, fetch Plex loudness data and update the iPod-sized waveforms (only new or changed tracks).</div>
+                </div>
+                <div class="setting-toggle" :class="{ active: settingsDraft.waveforms_after_import }"
+                     @click.stop="settingsDraft.waveforms_after_import = !settingsDraft.waveforms_after_import" role="switch"
+                     :aria-checked="settingsDraft.waveforms_after_import" tabindex="0"
+                     @keydown.space.prevent="settingsDraft.waveforms_after_import = !settingsDraft.waveforms_after_import">
+                  <div class="setting-toggle-thumb"></div>
+                </div>
+              </label>
 
               <div x-show="plexUsers.length > 1 || plexPendingUsers.length > 0">
                 <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:6px">Users</div>
@@ -1796,6 +1817,18 @@
                   <div class="setting-toggle-thumb"></div>
                 </div>
               </div>
+              <div class="setting-row" style="cursor:pointer;margin-top:8px" x-show="_deviceSettingsType !== 'walkman'"
+                   @click="deviceSettingsDraft.waveforms = !deviceSettingsDraft.waveforms">
+                <div style="flex:1">
+                  <div style="font-size:13px;font-weight:500;color:var(--text)">Seek bar waveforms</div>
+                  <div style="font-size:11px;color:var(--muted);margin-top:2px">Make a waveform for every track copied to this iPod (shown on Now Playing by custom firmware). Tracks already on the iPod: Verify Library → Generate seek bar waveforms. Needs gpod-utils with waveform support</div>
+                </div>
+                <div class="setting-toggle" :class="{ active: deviceSettingsDraft.waveforms }"
+                     role="switch" :aria-checked="!!deviceSettingsDraft.waveforms" tabindex="0"
+                     @keydown.space.prevent="deviceSettingsDraft.waveforms = !deviceSettingsDraft.waveforms">
+                  <div class="setting-toggle-thumb"></div>
+                </div>
+              </div>
               <div style="margin-top:10px;display:flex;gap:8px">
                 <button class="manage-btn" @click="runAutoSync()"
                         :disabled="!deviceSettingsDraft.sync_rules.some(r => r.enabled) || !devSettingsConnectedDevnode"
@@ -1830,10 +1863,12 @@
                       <option value="check">Check only</option>
                       <option value="add">Add missing entries</option>
                       <option value="delete">Remove orphaned entries</option>
+                      <option value="waveforms">Generate seek bar waveforms</option>
                     </select>
                     <div style="font-size:11px;color:var(--muted);margin-top:4px"
                          x-text="verifyMode === 'check' ? 'Report mismatches between iTunesDB and files — no changes made'
                                : verifyMode === 'add' ? 'Files on device without a DB entry get added to iTunesDB'
+                               : verifyMode === 'waveforms' ? 'Make a waveform for every track that has none, reading the audio back from the iPod (slow the first time: the whole library over USB); removes waveforms of deleted tracks. iTunesDB untouched'
                                : 'DB entries with no corresponding file on device are deleted'"></div>
                   </div>
                   <button class="manage-btn" style="font-size:12px;white-space:nowrap"

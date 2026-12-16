@@ -39,6 +39,9 @@ function app() {
     this._loadKnownDevices();  // fire-and-forget; populates picker before first open
     this.loadPlexMe();         // fire-and-forget; header chip + admin gating
     this.loadPlexStatus();     // fire-and-forget; Plex playlists entry in source picker
+    this.$watch('currentTracks.map(t => t.id).join()', () => this.loadRowWaves('dev'));
+    this.$watch('srcCurrentTracks.map(t => t.id).join()', () => this.loadRowWaves('src'));
+    this.$watch('showWaveCol', () => { this.loadRowWaves('dev'); this.loadRowWaves('src'); });
 
     const hash = location.hash.slice(1);
     const url = hash ? new URLSearchParams(hash) : null;

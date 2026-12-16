@@ -4,6 +4,25 @@ All notable changes to nasTune are documented here, newest first.
 
 ---
 
+## [v0.12.0] — 2026-12-16
+
+### Added
+- **Waveforms from Plex.** **Build waveforms** (♪ Playlists tab, next to Import ratings — admin only) fetches Plex's per-track loudness curve (the data behind Plexamp's seek-bar waveform) for every track in the Plex music libraries and stores an iPod Classic-sized waveform per track: 204 values × ±12 px — one per pixel column of the Now Playing progress bar (204 px wide; taller than its 14 px since nothing sits around it), drawn solid with the same amplitude scaling as Plexamp's seek bar (dB averages over the loudest 14 dB of each track; fitted to a Plexamp screenshot to within 1 px). Files go to `/data/waveforms/` as a tiny `.wave` file (12-byte `NTWV` header + one byte per bar) next to the raw curve (`.levels.gz`), indexed by the new `waveforms` table under the same track key the sync uses. Nothing is written to the iPod yet — that is a later step
+- Re-runs are incremental: unchanged tracks are skipped without calling Plex, a change to the waveform size re-renders from the stored curve, tracks Plex hasn't analysed are retried every run, and tracks removed from Plex are cleaned up. One listing call per 1000 tracks plus one call per analysed track: a 6,300-track library took 80 s the first time and 4 s to re-run
+- Music track lists (device and NAS source) get a waveform column before Rating, loaded with one request per album
+- **Seek bar waveforms on the iPod** (opt-in per iPod: device settings → **Seek bar waveforms**): syncs pass `-G` to gpod-cp, which makes a waveform for each copied track from the audio and stores it in the iPod's waveform database (`iPod_Control/Waveforms`, packed like the artwork, about 1 MB per 5,000 tracks) — same algorithm as the Plex build, so tracks Plex never analysed get one too. **Verify Library → Generate seek bar waveforms** (`gpod-verify -G`) fills in tracks already on the iPod and removes waveforms of deleted tracks, without touching the iTunesDB (so no backup is taken). Shown on Now Playing by custom firmware. Needs gpod-utils 1.7.0; with an older gpod-utils the setting only logs that it can't be applied
+- Settings → Plex → **Build waveforms after import** starts a build when a ratings import finishes
+- `GET /waveforms/<track key>.wave` / `.json`, `POST /waveforms/batch` (by tags, for the track lists), `POST /plex/waveforms/build`, `GET /plex/waveforms/status`
+- First unit tests (`tests/`, run with `python -m unittest discover -s tests`)
+
+### Changed
+- **gpod-utils bumped to 1.7.0** (seek bar waveforms: `gpod-cp -G`, `gpod-verify -G`/`-w`)
+
+### Fixed
+- **Track keys for names with no Latin letters or digits** (Cyrillic, CJK, `#####`…) are now built the same way in the browser and on the server. The server kept the original capitalisation and spacing where the browser lowercased, so the two never matched for those names. In practice this hit **Sync playlist** from Plex: playlist tracks that weren't matched to a NAS file (matched by Plex's tags instead) were never found on the iPod, so they were left out of the iPod playlist. Stored ratings, play counts, Plex track links and cached cover art are re-keyed once on startup to the new spelling, with no change in behaviour (on the author's library: 73 ratings, 581 play counts, 547 Plex links, 46 covers)
+
+---
+
 ## [v0.11.4] — 2026-11-10
 
 ### Fixed

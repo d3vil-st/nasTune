@@ -105,7 +105,7 @@ async def delete_ipod(device_id: int) -> None:
 
 
 async def get_device_settings(device_id: int, device_type: str = "ipod") -> dict:
-    """Return {force_aac: None|0|1, native_flac: None|0|1, auto_sync, sync_rules: [{media_type, enabled, source_id}]}."""
+    """Return {force_aac: None|0|1, native_flac: None|0|1, auto_sync, waveforms, sync_rules: [{media_type, enabled, source_id}]}."""
     if device_type == "ipod":
         settings_table = "ipod_device_settings"
         rules_table = "ipod_sync_rules"
@@ -116,12 +116,13 @@ async def get_device_settings(device_id: int, device_type: str = "ipod") -> dict
     async with aiosqlite.connect(DB_PATH) as db:
         if device_type == "ipod":
             async with db.execute(
-                f"SELECT force_aac, auto_sync, native_flac FROM {settings_table} WHERE device_id=?", (device_id,)
+                f"SELECT force_aac, auto_sync, native_flac, waveforms FROM {settings_table} WHERE device_id=?", (device_id,)
             ) as cur:
                 srow = await cur.fetchone()
             force_aac = srow[0] if srow else None
             auto_sync = bool(srow[1]) if srow else False
             native_flac = srow[2] if srow else None
+            waveforms = bool(srow[3]) if srow else False
         else:
             async with db.execute(
                 f"SELECT force_aac FROM {settings_table} WHERE device_id=?", (device_id,)
@@ -130,6 +131,7 @@ async def get_device_settings(device_id: int, device_type: str = "ipod") -> dict
             force_aac = srow[0] if srow else None
             auto_sync = False
             native_flac = None
+            waveforms = False
 
         async with db.execute(
             f"""SELECT r.media_type, r.enabled, r.source_id, s.name
@@ -147,12 +149,14 @@ async def get_device_settings(device_id: int, device_type: str = "ipod") -> dict
     sync_rules = [existing.get(mt, {"media_type": mt, "enabled": False,
                                      "source_id": None, "source_name": None})
                   for mt in _MEDIA_TYPES]
-    return {"force_aac": force_aac, "native_flac": native_flac, "auto_sync": auto_sync, "sync_rules": sync_rules}
+    return {"force_aac": force_aac, "native_flac": native_flac, "auto_sync": auto_sync,
+            "waveforms": waveforms, "sync_rules": sync_rules}
 
 
 async def save_device_settings(device_id: int, force_aac: int | None,
                                 sync_rules: list[dict], device_type: str = "ipod",
-                                auto_sync: bool = False, native_flac: int | None = None) -> None:
+                                auto_sync: bool = False, native_flac: int | None = None,
+                                waveforms: bool = False) -> None:
     if device_type == "ipod":
         settings_table = "ipod_device_settings"
         rules_table = "ipod_sync_rules"
@@ -163,11 +167,11 @@ async def save_device_settings(device_id: int, force_aac: int | None,
     async with aiosqlite.connect(DB_PATH) as db:
         if device_type == "ipod":
             await db.execute(
-                "INSERT INTO ipod_device_settings(device_id, force_aac, auto_sync, native_flac) VALUES(?,?,?,?) "
+                "INSERT INTO ipod_device_settings(device_id, force_aac, auto_sync, native_flac, waveforms) VALUES(?,?,?,?,?) "
                 "ON CONFLICT(device_id) DO UPDATE SET force_aac=excluded.force_aac, auto_sync=excluded.auto_sync, "
-                "native_flac=excluded.native_flac",
+                "native_flac=excluded.native_flac, waveforms=excluded.waveforms",
                 (device_id, None if force_aac is None else int(force_aac), int(bool(auto_sync)),
-                 None if native_flac is None else int(native_flac)),
+                 None if native_flac is None else int(native_flac), int(bool(waveforms))),
             )
         elif force_aac is None:
             await db.execute(f"DELETE FROM {settings_table} WHERE device_id=?", (device_id,))
@@ -218,6 +222,23 @@ async def get_effective_force_aac(device_id: int, device_type: str = "ipod") -> 
     if row is None or row[0] is None:
         return None
     return bool(row[0])
+
+
+async def get_ipod_waveforms(device_id: int | None, uuid: str | None = None) -> bool:
+    """Per-iPod "Seek bar waveforms" opt-in (gpod-cp -G during sync). Looked up by
+    db id, or by UUID when the id isn't known yet (manual sync before library load)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        if device_id is None and uuid:
+            async with db.execute("SELECT id FROM ipod_devices WHERE uuid=?", (uuid,)) as cur:
+                row = await cur.fetchone()
+            device_id = row[0] if row else None
+        if device_id is None:
+            return False
+        async with db.execute(
+            "SELECT waveforms FROM ipod_device_settings WHERE device_id=?", (device_id,)
+        ) as cur:
+            row = await cur.fetchone()
+    return bool(row and row[0])
 
 
 async def get_effective_native_flac(device_id: int) -> bool | None:

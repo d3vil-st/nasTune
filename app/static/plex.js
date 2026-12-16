@@ -1,4 +1,28 @@
 function plexModule() {
+  // id → { artist, album } per library object. Track objects don't carry their
+  // album / album artist; kept outside Alpine state so it isn't made reactive.
+  const _parents = new WeakMap();
+  function trackParents(lib) {
+    if (!lib) return new Map();
+    let m = _parents.get(lib);
+    if (!m) {
+      m = new Map();
+      for (const artist of (lib.artists || []))
+        for (const album of artist.albums)
+          for (const t of album.tracks) m.set(t.id, { artist: artist.name, album: album.name });
+      _parents.set(lib, m);
+    }
+    return m;
+  }
+  function waveTags(lib, t) {
+    const p = trackParents(lib).get(t.id) || {};
+    return {
+      id: t.id, title: t.title || '', album: t.album || p.album || '',
+      artist: t.artist || p.artist || '', albumartist: p.artist || '',
+      track_nr: t.track_nr || null, disc_nr: t.disc_nr || null,
+    };
+  }
+
   return {
     // ── status / identity ────────────────────────────────────────────────
     plexStatus: null,    // GET /plex/status: { linked, server_name, owner_username, auth_enabled }
@@ -25,6 +49,9 @@ function plexModule() {
     plexUsers: [],
     plexImport: null,
     _plexImportTimer: null,
+    plexWaveforms: null,
+    _plexWaveformsTimer: null,
+
 
     get plexPendingUsers() {
       return this.plexUsers.filter(u => u.role !== 'admin' && !u.enabled);
@@ -319,6 +346,88 @@ function plexModule() {
           }
         } catch (e) { /* transient */ }
       }, 2000);
+    },
+
+    // ── waveforms build ──────────────────────────────────────────────────
+
+    async startWaveformBuild() {
+      try {
+        const r = await fetch('/plex/waveforms/build', { method: 'POST' });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok && r.status !== 409) { alert(data.detail || 'Waveform build failed to start'); return; }
+        this.plexWaveforms = { status: 'running', processed: 0, total: 0 };
+        this._pollWaveformBuild();
+      } catch (e) { alert('Waveform build failed: ' + e.message); }
+    },
+
+    _pollWaveformBuild() {
+      if (this._plexWaveformsTimer) return;
+      this._plexWaveformsTimer = setInterval(async () => {
+        try {
+          const r = await fetch('/plex/waveforms/status');
+          if (!r.ok) return;
+          this.plexWaveforms = await r.json();
+          if (this.plexWaveforms.status !== 'running') {
+            clearInterval(this._plexWaveformsTimer);
+            this._plexWaveformsTimer = null;
+            this.loadRowWaves('dev');
+            this.loadRowWaves('src');
+          }
+        } catch (e) { /* transient */ }
+      }, 2000);
+    },
+
+    plexWaveformsLabel() {
+      const s = this.plexWaveforms;
+      if (!s) return '';
+      if (s.status === 'running') return 'Waveforms… ' + s.processed + (s.total ? ' / ' + s.total : '');
+      if (s.status === 'done') return 'Waveforms: ' + s.ok + ' ok, ' + s.missing + ' not analysed' +
+                                     (s.errors ? ', ' + s.errors + ' errors' : '');
+      if (s.status === 'error') return 'Waveforms error: ' + (s.error || 'unknown');
+      return '';
+    },
+
+    // ── waveform column in the track lists ───────────────────────────────
+    rowWaves: { dev: {}, src: {} },     // track id → bars, for the visible track list
+    rowWaveHalf: 12,
+    _rowWaveSeq: { dev: 0, src: 0 },
+
+    get showWaveCol() {
+      return this.mediaType === 'music' && !!this.plexStatus?.linked;
+    },
+
+    // One /waveforms/batch request per visible track list.
+    async loadRowWaves(which) {
+      const seq = ++this._rowWaveSeq[which];
+      const tracks = which === 'src' ? this.srcCurrentTracks : this.currentTracks;
+      const lib = which === 'src' ? this.sourceLibrary : this.library;
+      if (!this.showWaveCol || !tracks?.length) { this.rowWaves[which] = {}; return; }
+      try {
+        const r = await fetch('/waveforms/batch', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tracks: tracks.map(t => waveTags(lib, t)) }),
+        });
+        if (seq !== this._rowWaveSeq[which] || !r.ok) return;
+        const d = await r.json();
+        this.rowWaves[which] = d.waves || {};
+        if (d.half_height) this.rowWaveHalf = d.half_height;
+      } catch (e) { /* column stays empty */ }
+    },
+
+    rowWavePath(which, t) {
+      const bars = this.rowWaves[which][t.id];
+      return bars ? this.wavePath({ bars, half_height: this.rowWaveHalf }) : '';
+    },
+
+    // Solid mirrored outline (Plexamp-style) as one SVG path: one unit-wide
+    // column per value, centred on y = half_height. viewBox is bars × 2·half_height.
+    wavePath(w) {
+      if (!w?.bars?.length) return '';
+      const c = w.half_height, b = w.bars;
+      // Top edge left→right, then bottom edge right→left; each value spans x..x+1.
+      const top = b.map((v, i) => `${i} ${c - v}h1`);
+      const bottom = b.map((v, i) => `${i + 1} ${c + v}h-1`).reverse();
+      return 'M' + [...top, ...bottom].join('L') + 'Z';
     },
 
     plexImportLabel() {

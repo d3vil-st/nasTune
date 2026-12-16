@@ -1,7 +1,10 @@
+import logging
 import os
 from pathlib import Path
 
 import aiosqlite
+
+log = logging.getLogger(__name__)
 
 DB_PATH = Path(os.environ.get("DB_PATH", "/data/nastune.db"))
 
@@ -128,7 +131,8 @@ CREATE TABLE IF NOT EXISTS ipod_device_settings (
     device_id  INTEGER PRIMARY KEY REFERENCES ipod_devices(id) ON DELETE CASCADE,
     force_aac  INTEGER,
     auto_sync  INTEGER NOT NULL DEFAULT 0,
-    native_flac INTEGER
+    native_flac INTEGER,
+    waveforms  INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS ipod_sync_rules (
@@ -218,6 +222,23 @@ CREATE TABLE IF NOT EXISTS smart_playlists (
     updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS waveforms (
+    rating_key      TEXT PRIMARY KEY,
+    track_key       TEXT,
+    stream_id       TEXT,
+    duration_ms     INTEGER,
+    sample_count    INTEGER,
+    status          TEXT NOT NULL,          -- ok | missing | error
+    error           TEXT,
+    wave_path       TEXT,
+    levels_path     TEXT,
+    params          TEXT,                   -- json: bars / half_height / window_db / version
+    plex_updated_at INTEGER,
+    updated_at      INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_waveforms_key ON waveforms(track_key);
+
 CREATE TABLE IF NOT EXISTS sync_failures (
     path       TEXT PRIMARY KEY,
     file_mtime REAL NOT NULL,
@@ -272,8 +293,120 @@ async def init_db() -> None:
             await db.execute("ALTER TABLE ipod_device_settings ADD COLUMN auto_sync INTEGER NOT NULL DEFAULT 0")
         if "native_flac" not in ids_cols:
             await db.execute("ALTER TABLE ipod_device_settings ADD COLUMN native_flac INTEGER")
+        if "waveforms" not in ids_cols:
+            await db.execute("ALTER TABLE ipod_device_settings ADD COLUMN waveforms INTEGER NOT NULL DEFAULT 0")
 
         # Rename legacy type='folder' to 'music' for all existing sources
         await db.execute("UPDATE sources SET type='music' WHERE type='folder'")
 
         await db.commit()
+        await _migrate_track_keys_v2(db)
+
+
+async def _migrate_track_keys_v2(db: aiosqlite.Connection) -> None:
+    """Re-key stored data after norm_str's v2 change (non-Latin fallback lowercased).
+
+    v1 kept the raw text's case/spaces where JS lowercased it, so for Cyrillic,
+    CJK and symbol-only names the browser's keys never matched these rows.
+    Ratings/playcounts merge MAX-wins on collision (as every writer does),
+    artwork and waveform files are renamed to the sha1 of their new key.
+    Runs once; guarded by settings.track_key_version.
+    """
+    from app.services.track_key import (TRACK_KEY_VERSION, migrate_component_v2,
+                                         migrate_key_v2)
+    async with db.execute("SELECT value FROM settings WHERE key='track_key_version'") as cur:
+        row = await cur.fetchone()
+    if row and int(row[0]) >= TRACK_KEY_VERSION:
+        return
+
+    counts = {}
+    for table, col in (("ipod_track_ratings", "rating"), ("ipod_track_playcounts", "playcount")):
+        async with db.execute(f"SELECT track_key, {col}, updated_at FROM {table}") as cur:
+            rows = [(k, v, ts, migrate_key_v2(k)) for k, v, ts in await cur.fetchall()]
+        changed = [(new, v, ts, old) for old, v, ts, new in rows if new != old]
+        for new, v, ts, old in changed:
+            await db.execute(f"DELETE FROM {table} WHERE track_key=?", (old,))
+            await db.execute(
+                f"""INSERT INTO {table}(track_key, {col}, updated_at) VALUES(?,?,?)
+                    ON CONFLICT(track_key) DO UPDATE SET
+                      {col} = MAX({col}, excluded.{col}),
+                      updated_at = MAX(updated_at, excluded.updated_at)""",
+                (new, v, ts),
+            )
+        counts[table] = len(changed)
+
+    async with db.execute("SELECT rating_key, track_key FROM plex_tracks") as cur:
+        changed = [(migrate_key_v2(k), rk) for rk, k in await cur.fetchall() if migrate_key_v2(k) != k]
+    await db.executemany("UPDATE plex_tracks SET track_key=? WHERE rating_key=?", changed)
+    counts["plex_tracks"] = len(changed)
+
+    counts["artwork_cache"] = await _migrate_artwork_v2(db, migrate_component_v2)
+    counts["waveforms"] = await _migrate_waveforms_v2(db, migrate_key_v2)
+
+    await db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('track_key_version', ?)",
+                     (str(TRACK_KEY_VERSION),))
+    await db.commit()
+    if any(counts.values()):
+        log.info("track keys migrated to v%d: %s", TRACK_KEY_VERSION, counts)
+
+
+def _move(src: str, dst: Path) -> None:
+    """Rename a cache file to its new key's name; drop it if the target exists."""
+    s = Path(src)
+    if s == dst or not s.exists():
+        return
+    if dst.exists():
+        s.unlink(missing_ok=True)
+    else:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(s, dst)
+
+
+async def _migrate_artwork_v2(db: aiosqlite.Connection, mig) -> int:
+    from app.services.artwork_cache import _out_path
+    async with db.execute("SELECT id, artist_key, album_key, path FROM artwork_cache") as cur:
+        rows = await cur.fetchall()
+    n = 0
+    for aid, ak, lk, path in rows:
+        nak, nlk = mig(ak), mig(lk)
+        if (nak, nlk) == (ak, lk):
+            continue
+        n += 1
+        async with db.execute("SELECT id FROM artwork_cache WHERE artist_key=? AND album_key=?",
+                              (nak, nlk)) as cur:
+            existing = await cur.fetchone()
+        if existing:  # two v1 spellings collapse to one: keep the existing entry
+            await db.execute("""INSERT OR IGNORE INTO artwork_refs (artwork_id, owner_type, owner_id)
+                                SELECT ?, owner_type, owner_id FROM artwork_refs WHERE artwork_id=?""",
+                             (existing[0], aid))
+            await db.execute("DELETE FROM artwork_refs WHERE artwork_id=?", (aid,))
+            await db.execute("DELETE FROM artwork_cache WHERE id=?", (aid,))
+            Path(path).unlink(missing_ok=True)
+            continue
+        dst = _out_path(nak, nlk)
+        _move(path, dst)
+        await db.execute("UPDATE artwork_cache SET artist_key=?, album_key=?, path=? WHERE id=?",
+                         (nak, nlk, str(dst), aid))
+    return n
+
+
+async def _migrate_waveforms_v2(db: aiosqlite.Connection, mig) -> int:
+    from app.services.waveforms import _paths_for
+    async with db.execute("SELECT rating_key, track_key, wave_path, levels_path FROM waveforms") as cur:
+        rows = await cur.fetchall()
+    n = 0
+    for rk, key, wave, levels in rows:
+        new = mig(key or "")
+        if not key or new == key:
+            continue
+        n += 1
+        nwave, nlevels = _paths_for(new)
+        if wave:
+            _move(wave, nwave)
+        if levels:
+            _move(levels, nlevels)
+        await db.execute(
+            "UPDATE waveforms SET track_key=?, wave_path=?, levels_path=? WHERE rating_key=?",
+            (new, str(nwave) if wave else None, str(nlevels) if levels else None, rk),
+        )
+    return n

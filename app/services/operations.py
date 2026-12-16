@@ -106,6 +106,8 @@ _TITLE_ARTIST_RE = re.compile(r"title='(.*?)'\s+artist='(.*?)'")
 _CP_TRACK_RE = re.compile(r'^\[\s*\d+/\d+\]\s+(.*?) -> (\{.*)$')
 # Lines meaning every remaining track would fail too — stop gpod-cp and abort the sync
 _CP_FATAL_MARKERS = ("failed write iPod database", "transcoding NOT available", "No space left on device")
+# gpod-verify -G progress: "waveforms: generating N" / "waveforms: generated i / N"
+_WAVE_GEN_RE = re.compile(r'^waveforms: (?:generated (\d+) / |generating )(\d+)\s*$')
 # Consecutive failed tracks (no success/duplicate in between) treated as systemic
 CP_FAIL_STREAK_LIMIT = 25
 
@@ -179,6 +181,21 @@ class _Op:
         self._fail_streak = 0
         self._bad_files: list[tuple[str, str]] = []  # unreadable/untranscodable → sync_failures
         self._copied: list[str] = []                 # copied or duplicate → clears sync_failures
+        # "waveforms: …" summaries from gpod-utils -W, per step ('copy' summed over gpod-cp runs, 'verify')
+        self._waves: dict[str, dict[str, int]] = {}
+
+    def add_wave_summary(self, step: str, counts: dict[str, int]) -> None:
+        acc = self._waves.setdefault(step, dict.fromkeys(counts, 0))
+        for k, v in counts.items():
+            acc[k] = acc.get(k, 0) + v
+
+    def wave_summary_line(self) -> str | None:
+        """One line for the end of the sync log; None when gpod-cp didn't run with -G."""
+        cp = self._waves.get("copy")
+        if not cp:
+            return None
+        return (f"Waveforms: {cp['written']} made while copying, {cp['unchanged']} already there, "
+                f"{cp['skipped']} skipped")
 
     def to_dict(self) -> dict:
         return {
@@ -314,7 +331,7 @@ class OperationService:
 
     async def _gpod_cp_batch(self, paths: list[str], mount: str, op: _Op, proc_offset: int = 0,
                               *, force_aac: bool = False, native_flac: bool = False, threads: int = 0,
-                              media_type_args: list[str] = ()) -> tuple[str | None, int]:
+                              media_type_args: list[str] = (), gen_waves: bool = False) -> tuple[str | None, int]:
         """Split paths by format and dispatch with the appropriate encoder.
 
         lossless (FLAC/WAV/…) → ALAC
@@ -324,6 +341,7 @@ class OperationService:
         native_flac=True       → FLAC copied as-is (--native-flac, wins over force_aac);
                                  out-of-spec FLAC (>48 kHz, surround) still transcoded
         media_type_args        → e.g. ['--tracks-media-type', 'audiobook']
+        gen_waves=True         → gpod-cp -G: seek-bar waveform per copied track (iPod WaveformDB)
 
         Returns (fatal_error, track_count). Individual failed tracks are not fatal —
         they land in op.failed and the remaining groups still run.
@@ -354,7 +372,7 @@ class OperationService:
                 continue
             fatal, n = await self._gpod_cp_exec(
                 group, extra_args, mount, op, proc_offset + total,
-                threads=threads, media_type_args=media_type_args,
+                threads=threads, media_type_args=media_type_args, gen_waves=gen_waves,
             )
             total += n
             if fatal:
@@ -363,7 +381,7 @@ class OperationService:
 
     async def _gpod_cp_exec(self, paths: list[str], extra_args: list[str], mount: str, op: _Op,
                              proc_offset: int = 0, *, threads: int = 0,
-                             media_type_args: list[str] = ()) -> tuple[str | None, int]:
+                             media_type_args: list[str] = (), gen_waves: bool = False) -> tuple[str | None, int]:
         """Execute gpod-cp with given extra args. Returns (fatal_error, track_count).
 
         gpod-cp skips a track it can't read, transcode or copy, keeps going and
@@ -375,7 +393,8 @@ class OperationService:
         still writes the iTunesDB for what it already copied.
         """
         thread_args = ['--threads', str(threads)] if threads > 0 else []
-        all_flags = extra_args + thread_args + media_type_args
+        wave_args = ['-G'] if gen_waves else []
+        all_flags = extra_args + thread_args + media_type_args + wave_args
         cmd_str = f"gpod-cp {' '.join(all_flags)} {' '.join(paths)}"
         log.info("exec: IPOD_MOUNT_POINT=%s %s", mount, cmd_str)
         op.log.append(f"$ {cmd_str}")
@@ -383,9 +402,15 @@ class OperationService:
             log.info("[dry-run] skipping gpod-cp (%d path(s))", len(paths))
             op.log.append("[dry-run] skipped")
             return None, 0
+        return await self._gpod_cp_run(paths, extra_args + thread_args + media_type_args + wave_args,
+                                       mount, op, proc_offset)
+
+    async def _gpod_cp_run(self, paths: list[str], args: list[str], mount: str, op: _Op,
+                           proc_offset: int) -> tuple[str | None, int]:
+        from app.services.waveforms import parse_summary
         env = {**os.environ, "IPOD_MOUNT_POINT": mount}
         proc = await asyncio.create_subprocess_exec(
-            "gpod-cp", *extra_args, *thread_args, *media_type_args, *paths,
+            "gpod-cp", *args, *paths,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             env=env,
@@ -407,6 +432,9 @@ class OperationService:
             line = raw.decode(errors="replace").rstrip()
             batch_lines.append(line)
             op.log.append(line)
+            wave_counts = parse_summary(line)
+            if wave_counts:
+                op.add_wave_summary("copy", wave_counts)
             nm = _PROGRESS_NM_RE.match(line)
             if nm:
                 n, batch_total = int(nm.group(1)), int(nm.group(2))
@@ -585,6 +613,23 @@ class OperationService:
             else:
                 log.info("gpod-tag --rating %d applied to %d track(s)", stars, len(track_ids))
         return lib
+
+    async def _sync_gen_waves(self, op: _Op, ipod_db_id: int | None, device_id: str) -> bool:
+        """Pass gpod-cp -G? Only when this iPod opted in (device settings) and the
+        installed gpod-utils can generate waveforms. Never fails the sync."""
+        from app.services.ipod_db import get_ipod_waveforms
+        from app.services.waveforms import gpod_supports_waveforms
+        try:
+            if not await get_ipod_waveforms(ipod_db_id, uuid=device_id or None):
+                return False
+            if not await gpod_supports_waveforms("gpod-cp"):
+                op.log.append("Seek bar waveforms are on for this iPod, but the installed gpod-cp "
+                              "can't make them (needs gpod-utils with --waveforms-generate) — copying without")
+                return False
+            return True
+        except Exception as exc:
+            log.warning("waveform setting lookup failed, copying without -G: %s", exc)
+            return False
 
     async def _gpod_played_sync(self, mount: str, op: _Op, lib: dict | None = None) -> None:
         """Mark podcasts played elsewhere as played on the iPod (gpod-tag --playcount).
@@ -887,6 +932,7 @@ class OperationService:
         try:
             force_aac, threads, native_flac = await _load_sync_settings(ipod_db_id=ipod_db_id)
             groups = list(copy_groups.items()) if copy_groups else [(media_type, copy_paths)]
+            gen_waves = await self._sync_gen_waves(op, ipod_db_id, device_id) if any(p for _, p in groups) else False
             async with self._lock:
                 await _backup_itunesdb(mount, device_id, op)
                 # Delete highest IDs first so lower IDs don't shift after each batch commit
@@ -912,7 +958,7 @@ class OperationService:
                         err, batch_tracks = await self._gpod_cp_batch(
                             batch, mount, op, proc_offset=len(delete_ids) + copy_offset,
                             force_aac=force_aac, native_flac=native_flac, threads=threads,
-                            media_type_args=media_type_args,
+                            media_type_args=media_type_args, gen_waves=gen_waves,
                         )
                         copy_offset += batch_tracks
                         op.processed = len(delete_ids) + copy_offset
@@ -946,6 +992,9 @@ class OperationService:
                 lib = (await self._gpod_rating_sync(mount, op, lib=lib)) or lib
                 await self._gpod_played_sync(mount, op, lib=lib)
                 await self._smart_playlist_refresh(mount, op)
+                wave_line = op.wave_summary_line()
+                if wave_line:
+                    op.log.append(wave_line)
 
                 op.status = "done"
                 op.current = ""
@@ -967,12 +1016,21 @@ class OperationService:
 
     async def _do_verify(self, op: _Op, mode: str, mount: str, device_id: str, devnode: str = "") -> None:
         try:
-            flag = {"add": "--add", "delete": "--delete"}.get(mode)
+            flag = {"add": "--add", "delete": "--delete", "waveforms": "-G"}.get(mode)
             cmd = ["gpod-verify", "-M", mount] + ([flag] if flag else [])
+            if mode == "waveforms":
+                from app.services.waveforms import gpod_supports_waveforms
+                if not await gpod_supports_waveforms("gpod-verify"):
+                    op.status = "error"
+                    op.error = "Installed gpod-verify can't make waveforms (needs gpod-utils with --waveforms-generate)"
+                    op.log.append(op.error)
+                    if device_id:
+                        _save_op_history(op, device_id)
+                    return
             log.info("exec: %s", " ".join(cmd))
             op.log.append(f"$ {' '.join(cmd)}")
             async with self._lock:
-                if flag:  # only --add/--delete modify the iTunesDB
+                if mode in ("add", "delete"):  # only --add/--delete modify the iTunesDB (-G never does)
                     await _backup_itunesdb(mount, device_id, op)
                 if GPOD_DRY_RUN:
                     op.log.append("[dry-run] skipped")
@@ -987,9 +1045,17 @@ class OperationService:
                         stderr=asyncio.subprocess.STDOUT,
                     )
                     async for raw in proc.stdout:
-                        line = raw.decode().rstrip()
+                        line = raw.decode(errors="replace").rstrip()
                         op.log.append(line)
                         op.current = line
+                        # -G progress: "waveforms: generating N", then "waveforms: generated i / N" every 100
+                        m = _WAVE_GEN_RE.match(line)
+                        if m:
+                            if m.group(1):
+                                op.processed, op.total = int(m.group(1)), int(m.group(2))
+                            else:
+                                op.total = int(m.group(2))
+                            op.current = f"Waveforms {op.processed}/{op.total}"
                     await proc.wait()
                     if proc.returncode != 0:
                         op.status = "error"

@@ -956,6 +956,11 @@
     .dr-l { color: var(--muted); flex-shrink: 0; }
     .dr-v { color: var(--text); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
 
+    .t-wave { display: block; height: 16px; min-width: 0; }
+    .t-wave svg { display: block; width: 100%; height: 100%; fill: var(--muted); }
+    .track-row.now-playing .t-wave svg,
+    .track-row.active .t-wave svg { fill: var(--blue); }
+
     .detail-path {
       font-size: 10px;
       color: var(--dim);
@@ -2025,6 +2030,7 @@
       .track-row .t-dur     { flex-shrink: 0; font-size: 12px; }
       .track-row .t-fmt-cell{ flex-shrink: 0; }
       .track-row .t-rating  { display: none; }
+      .track-row .t-wave    { display: none !important; }
       .track-row .t-quality { display: none; }
       .track-row .t-kbps    { display: none; }
       .track-row.active     { padding-left: 11px; border-left: 3px solid var(--blue); }

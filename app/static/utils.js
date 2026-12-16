@@ -145,12 +145,13 @@ function utilsModule() {
       // then keep only ASCII alphanumerics. Everything else (punctuation,
       // Unicode hyphens/apostrophes/quotes, remaining non-ASCII) collapses
       // to a space, so no variant list is needed.
-      // If normalization yields empty (e.g. artist "#####"), fall back to
-      // the raw lowercase string so symbol-only names stay distinct.
+      // If normalization yields empty (e.g. artist "#####", Cyrillic, CJK),
+      // fall back to the raw lowercase string so those names stay distinct.
+      // Must return exactly what Python norm_str (track_key.py) returns.
       const raw = (s || '').trim().toLowerCase();
       const norm = raw
         .normalize('NFD')
-        .replace(/[̀-ͯ]/g, '')  // strip combining diacritical marks
+        .replace(/\p{Mn}/gu, '')  // strip combining marks (same set as Python's 'Mn')
         .replace(/[^a-z0-9]+/g, ' ')
         .trim();
       return norm || raw;
