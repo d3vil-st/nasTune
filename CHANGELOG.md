@@ -4,6 +4,13 @@ All notable changes to nasTune are documented here, newest first.
 
 ---
 
+## [v0.12.2] — 2026-12-16
+
+### Changed
+- **gpod-utils bumped to 1.7.1:** the iPod's seek bar waveforms now live in a single file, `iPod_Control/Waveforms/WaveformDB` (format v2, what the bluewheel firmware reads), and only music tracks get one. **Waveforms generated with v0.12.0/v0.12.1 (gpod-utils 1.7.0) are discarded at the next sync or verify** — run Verify Library → Generate seek bar waveforms again on those iPods
+
+---
+
 ## [v0.12.1] — 2026-12-16
 
 ### Fixed
