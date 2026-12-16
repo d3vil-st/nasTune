@@ -4,6 +4,14 @@ All notable changes to nasTune are documented here, newest first.
 
 ---
 
+## [v0.12.1] — 2026-12-16
+
+### Fixed
+- **Ogg Vorbis and Opus copied as-is for firmware that plays them.** gpod-utils 1.7.0 renamed `--native-flac` to `--native-formats` and extended it to Ogg Vorbis and Ogg Opus, but nasTune still transcoded every `.ogg`/`.opus` to AAC. The setting is now **Copy FLAC, Ogg Vorbis and Opus as-is** (same setting, global and per iPod): with it on, those files go to the iPod untouched; anything gpod-cp still has to transcode falls back to AAC rather than ALAC. Off, nothing changes. The sync size estimate follows the same rule
+- **Opus files in NAS sources** (`.opus`, also `.oga`) are now scanned — they were skipped entirely — and play in the browser
+
+---
+
 ## [v0.12.0] — 2026-12-16
 
 ### Added

@@ -136,14 +136,18 @@ async def _load_sync_settings(ipod_db_id: int | None = None) -> tuple[bool, int,
         return False, 0, False
 
 
-def _classify_audio_path(path: str) -> str:
-    """Return 'lossless', 'flac', 'passthrough', or 'lossy' for a file or directory path.
+_OGG_EXTS = frozenset({'.ogg', '.oga', '.opus'})
 
-    'flac' is lossless; it is split out so native FLAC passthrough can route it separately."""
+
+def _classify_audio_path(path: str) -> str:
+    """Return 'lossless', 'flac', 'passthrough', 'ogg' or 'lossy' for a file or directory path.
+
+    'flac' is lossless and 'ogg' (Vorbis/Opus) lossy; both are split out so the
+    native-formats setting can route them to a copy-as-is group."""
     p = Path(path.rstrip('/'))
     if p.is_dir():
         for f in sorted(p.rglob('*')):
-            if f.is_file() and f.suffix.lower() in _LOSSLESS_EXTS | _PASSTHROUGH_EXTS | {'.m4a', '.aac', '.ogg', '.wma', '.opus'}:
+            if f.is_file() and f.suffix.lower() in _LOSSLESS_EXTS | _PASSTHROUGH_EXTS | _OGG_EXTS | {'.m4a', '.aac', '.wma'}:
                 return _classify_audio_path(str(f))
         return 'lossy'
     ext = p.suffix.lower()
@@ -153,6 +157,8 @@ def _classify_audio_path(path: str) -> str:
         return 'lossless'
     if ext in _PASSTHROUGH_EXTS:
         return 'passthrough'
+    if ext in _OGG_EXTS:
+        return 'ogg'
     if ext == '.m4a':
         try:
             from mutagen.mp4 import MP4
@@ -328,6 +334,7 @@ class OperationService:
     _LOSSY_ARGS       = ['--encoder', 'aac-ffmpeg', '--encoder-quality', 'cbr256', '--disable-encoder-fallback']
     # gpod-cp copies iPod-playable ALAC as-is; --transcode-lossless (gpod-utils >= 1.6.1) re-encodes it
     _FORCE_AAC_LOSSLESS_ARGS = _LOSSY_ARGS + ['--transcode-lossless']
+    _NATIVE_ARGS      = ['--native-formats']   # gpod-utils ≥ 1.7.0: FLAC + Ogg Vorbis + Ogg Opus as-is
 
     async def _gpod_cp_batch(self, paths: list[str], mount: str, op: _Op, proc_offset: int = 0,
                               *, force_aac: bool = False, native_flac: bool = False, threads: int = 0,
@@ -338,8 +345,12 @@ class OperationService:
         passthrough (MP3)      → copied as-is (no encoder args)
         lossy (AAC/OGG/…)     → AAC 256k (ffmpeg native encoder)
         force_aac=True         → lossless goes to AAC 256k too; MP3/AAC still copied as-is
-        native_flac=True       → FLAC copied as-is (--native-flac, wins over force_aac);
-                                 out-of-spec FLAC (>48 kHz, surround) still transcoded
+        native_flac=True       → "native formats" (gpod-cp -L/--native-formats, gpod-utils ≥ 1.7.0;
+                                 --native-flac is its alias): FLAC, Ogg Vorbis and Ogg Opus copied
+                                 as-is, for firmware that plays them. Wins over force_aac. FLAC
+                                 keeps ALAC (or AAC under force_aac) args for out-of-spec files
+                                 gpod-cp still transcodes (>48 kHz, surround); Ogg/Opus get the
+                                 AAC args, so a lossy source is never re-encoded to ALAC
         media_type_args        → e.g. ['--tracks-media-type', 'audiobook']
         gen_waves=True         → gpod-cp -G: seek-bar waveform per copied track (iPod WaveformDB)
 
@@ -347,7 +358,7 @@ class OperationService:
         they land in op.failed and the remaining groups still run.
         """
         paths = list(dict.fromkeys(paths))
-        lossless, flac, passthrough, lossy = [], [], [], []
+        lossless, flac, passthrough, ogg, lossy = [], [], [], [], []
         for p in paths:
             cls = _classify_audio_path(p)
             if cls == 'flac' and native_flac:
@@ -356,16 +367,20 @@ class OperationService:
                 lossless.append(p)
             elif cls == 'passthrough':
                 passthrough.append(p)
+            elif cls == 'ogg' and native_flac:
+                ogg.append(p)
             else:
                 lossy.append(p)
         lossless_args = self._FORCE_AAC_LOSSLESS_ARGS if force_aac else self._LOSSLESS_ARGS
-        flac_args = (self._LOSSY_ARGS if force_aac else self._LOSSLESS_ARGS) + ['--native-flac']
+        flac_args = (self._LOSSY_ARGS if force_aac else self._LOSSLESS_ARGS) + self._NATIVE_ARGS
+        ogg_args = self._LOSSY_ARGS + self._NATIVE_ARGS
 
         total = 0
         for group, extra_args in (
             (lossless,    lossless_args),
             (flac,        flac_args),
             (passthrough, self._PASSTHROUGH_ARGS),
+            (ogg,         ogg_args),
             (lossy,       self._LOSSY_ARGS),
         ):
             if not group:

@@ -31,7 +31,7 @@ function utilsModule() {
     },
 
     _fmtClassFor(label) {
-      return { ALAC: 'fmt-alac', FLAC: 'fmt-flac', AAC: 'fmt-aac', MP3: 'fmt-mp3', WAV: 'fmt-wav', AIFF: 'fmt-aiff', OGG: 'fmt-ogg' }[label] || 'fmt-other';
+      return { ALAC: 'fmt-alac', FLAC: 'fmt-flac', AAC: 'fmt-aac', MP3: 'fmt-mp3', WAV: 'fmt-wav', AIFF: 'fmt-aiff', OGG: 'fmt-ogg', OPUS: 'fmt-ogg' }[label] || 'fmt-other';
     },
 
     fmtClass(ft) { return this._fmtClassFor(this.fmtShort(ft)); },
@@ -174,7 +174,7 @@ function utilsModule() {
         if (t.codec.startsWith('mp4a') || t.codec === 'aac') return 'AAC';
       }
       const ext = (t.path || '').split('.').pop().toLowerCase();
-      const map = { mp3: 'MP3', m4a: 'AAC', aac: 'AAC', flac: 'FLAC', aiff: 'AIFF', aif: 'AIFF', wav: 'WAV', ogg: 'OGG' };
+      const map = { mp3: 'MP3', m4a: 'AAC', aac: 'AAC', flac: 'FLAC', aiff: 'AIFF', aif: 'AIFF', wav: 'WAV', ogg: 'OGG', oga: 'OGG', opus: 'OPUS' };
       return map[ext] || ext.toUpperCase().slice(0, 5) || '?';
     },
 

@@ -213,6 +213,9 @@ _AUDIO_MIMES = {
     "aif": "audio/aiff",
     "wav": "audio/wav",
     "flac": "audio/flac",
+    "ogg": "audio/ogg",
+    "oga": "audio/ogg",
+    "opus": "audio/ogg",
 }
 
 def _is_alac(path: Path) -> bool:

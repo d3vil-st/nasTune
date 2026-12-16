@@ -2,11 +2,14 @@
 const AAC_EST_KBPS = 256;
 const _LOSSLESS_EXTS = new Set(['flac', 'wav', 'aiff', 'aif', 'ape', 'wv']);
 
-// 'lossless' | 'passthrough' | 'lossy' — same buckets as _classify_audio_path in operations.py
+const _OGG_EXTS = new Set(['ogg', 'oga', 'opus']);
+
+// 'lossless' | 'passthrough' | 'ogg' | 'lossy' — same buckets as _classify_audio_path in operations.py
 function _srcAudioClass(t) {
   const ext = (t.path || '').split('.').pop().toLowerCase();
   if (_LOSSLESS_EXTS.has(ext)) return 'lossless';
   if (ext === 'mp3') return 'passthrough';
+  if (_OGG_EXTS.has(ext)) return 'ogg';
   if (ext === 'm4a') {
     const codec = (t.codec || '').toLowerCase();
     if (codec.includes('alac')) return 'lossless';
@@ -15,10 +18,11 @@ function _srcAudioClass(t) {
   return 'lossy';
 }
 
-// Same rule as _gpod_cp_batch: lossy non-native → AAC; lossless → AAC only with force_aac,
-// except FLAC copied as-is under native_flac (FLAC above 48 kHz is still transcoded)
+// Same rule as _gpod_cp_batch: lossy non-native → AAC; lossless → AAC only with force_aac.
+// native_flac ("native formats") copies FLAC (≤48 kHz), Ogg Vorbis and Opus as-is
 function _transcodesToAac(t, forceAac, nativeFlac) {
   const cls = _srcAudioClass(t);
+  if (cls === 'ogg') return !nativeFlac;
   if (cls === 'lossy') return true;
   if (!forceAac || cls !== 'lossless') return false;
   const nativeOk = nativeFlac && /\.flac$/i.test(t.path || '') && (t.samplerate || 0) <= 48000;

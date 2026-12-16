@@ -10,7 +10,7 @@ import aiosqlite
 from app.services.db import DB_PATH
 
 log = logging.getLogger(__name__)
-AUDIO_EXT = {'.mp3', '.m4a', '.aac', '.flac', '.aiff', '.aif', '.wav', '.ogg'}
+AUDIO_EXT = {'.mp3', '.m4a', '.aac', '.flac', '.aiff', '.aif', '.wav', '.ogg', '.oga', '.opus'}
 
 
 def _ffprobe_date(file_path: Path) -> str | None:

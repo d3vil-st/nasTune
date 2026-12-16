@@ -15,7 +15,7 @@ log = logging.getLogger(__name__)
 _AUDIO_MIMES = {
     "mp3": "audio/mpeg", "m4a": "audio/mp4", "aac": "audio/mp4",
     "flac": "audio/flac", "aiff": "audio/aiff", "aif": "audio/aiff",
-    "wav": "audio/wav", "ogg": "audio/ogg",
+    "wav": "audio/wav", "ogg": "audio/ogg", "oga": "audio/ogg", "opus": "audio/ogg",
 }
 
 

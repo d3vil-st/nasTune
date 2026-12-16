@@ -242,7 +242,7 @@ async def get_ipod_waveforms(device_id: int | None, uuid: str | None = None) -> 
 
 
 async def get_effective_native_flac(device_id: int) -> bool | None:
-    """Return the iPod's 'Skip FLAC transcoding' override as bool, or None if 'use global'."""
+    """Return the iPod's 'Copy FLAC, Ogg Vorbis and Opus as-is' (native formats) override as bool, or None if 'use global'."""
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
             "SELECT native_flac FROM ipod_device_settings WHERE device_id=?", (device_id,)

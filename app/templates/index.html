@@ -1551,8 +1551,8 @@
 
         <label class="setting-row" style="cursor:pointer">
           <div style="flex:1">
-            <div style="font-size:13px;font-weight:500;color:var(--text)">Skip FLAC transcoding</div>
-            <div style="font-size:11px;color:var(--muted);margin-top:2px">Copy FLAC files as-is, for iPod firmware with native FLAC playback (stock Apple firmware can't play them). Takes precedence over Force AAC; FLAC above 48 kHz is still transcoded. Can be overridden per device.</div>
+            <div style="font-size:13px;font-weight:500;color:var(--text)">Copy FLAC, Ogg Vorbis and Opus as-is</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:2px">Don't transcode FLAC, Ogg Vorbis and Opus files, for iPod firmware that plays them (stock Apple firmware can't). Takes precedence over Force AAC; FLAC above 48 kHz is still transcoded. Can be overridden per device.</div>
           </div>
           <div class="setting-toggle" :class="{ active: settingsDraft.native_flac }"
                @click.stop="settingsDraft.native_flac = !settingsDraft.native_flac" role="switch"
@@ -1747,12 +1747,12 @@
               </div>
             </div>
 
-            <!-- Skip FLAC transcoding override (iPod only — WALKMAN copies files as-is) -->
+            <!-- Native formats (FLAC/Ogg/Opus as-is) override — setting key native_flac (iPod only; WALKMAN copies files as-is) -->
             <div class="setting-row" style="cursor:pointer" x-show="_deviceSettingsType !== 'walkman'"
                  @click="cycleDeviceOverride('native_flac')">
               <div style="flex:1">
-                <div style="font-size:13px;font-weight:500;color:var(--text)">Skip FLAC transcoding</div>
-                <div style="font-size:11px;color:var(--muted);margin-top:2px">Copy FLAC as-is — only for firmware with native FLAC playback</div>
+                <div style="font-size:13px;font-weight:500;color:var(--text)">Copy FLAC, Ogg Vorbis and Opus as-is</div>
+                <div style="font-size:11px;color:var(--muted);margin-top:2px">Only for firmware that plays them natively</div>
               </div>
               <div style="display:flex;align-items:center;gap:8px">
                 <span style="font-size:12px;color:var(--muted)" x-text="deviceOverrideLabel('native_flac')"></span>
